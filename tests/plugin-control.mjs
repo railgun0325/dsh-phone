@@ -293,3 +293,12 @@ test('open_app resolves the launcher inside the requested package and reuses its
     else assert.match(start, /-p 'com.example'$/)
   }
 })
+
+test('an empty WebView tree is observed again without replaying the input', async () => {
+  reply = () => success('<hierarchy><node class="android.webkit.WebView" text="' +
+    (requests.length > 1 ? 'Ready' : '') + '" /></hierarchy>')
+  const result = await call('ui_dump', {compact:true})
+  assert.match(result.rows, /Ready/)
+  assert.equal(requests.length, 2)
+  assert.ok(requests.every(r => r.command.includes('uiautomator dump')))
+})

@@ -76,3 +76,12 @@ test('a secondary tab returns to conversation and sidebar links use only the two
   assert.deepEqual(calls, ['[data-conversation-tabs]'])
   assert.deepEqual(actions({wide:true}).slice(2).map(el => el[1].href), ['dsh-phone://manage', 'dsh-phone://refresh'])
 })
+
+test('phone actions leave a collapsed rail clear and dismiss the drawer before management', () => {
+  const { calls, add, actions } = mobile()
+  assert.equal(actions({wide:false}), null)
+  add('[data-sidebar-drawer]')
+  const link = actions({wide:true})[2]
+  link[1].onClick()
+  assert.deepEqual(calls, ['sidebar'])
+})

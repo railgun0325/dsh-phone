@@ -52,7 +52,58 @@ public class WebActivity extends Activity {
     private WebView web;
     private LinearLayout root;
     private LinearLayout notice, recovery;
-    private boolean handlingBack;
+    private boolean handlingBack, newConversation, stopped, reconnectPending;
+    private long lastRecovery;
+    private int foreground;
+    private void launchPhone(boolean management) {
+        Intent i = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (i == null) return;
+        startActivity(new Intent().setComponent(i.getComponent())
+            .putExtra("manage", management).putExtra("fromWeb", true));
+    }
+
+    @Override protected void onStop() {
+        stopped = true;
+        reconnectPending = false;
+        ++foreground;
+        super.onStop();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (!stopped) return;
+        stopped = false;
+        if (web == null || loading || notice.getVisibility() == View.VISIBLE) return;
+        // HyperOS can freeze Termux independently of this activity. Leave a
+        // healthy page (including its unsent draft) completely untouched.
+        int current = ++foreground;
+        new Thread(() -> {
+            if (reachable(this)) return;
+            runOnUiThread(() -> {
+                if (current != foreground) return;
+                // Connection refused normally arrives before the resume
+                // animation grants window focus. Defer, never drop the retry.
+                reconnectPending = true;
+                recoverIfVisible();
+            });
+        }, "dsh-reconnect").start();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) recoverIfVisible();
+    }
+
+    private void recoverIfVisible() {
+        if (!reconnectPending || stopped || isFinishing() || isDestroyed() || !hasWindowFocus()) return;
+        reconnectPending = false;
+        long now = android.os.SystemClock.uptimeMillis();
+        // Back from a failed recovery must not send the user straight back.
+        if (lastRecovery != 0 && now - lastRecovery < 10000) return;
+        lastRecovery = now;
+        launchPhone(false);
+    }
+
     private long lastBack;
     private TextView message;
     private ProgressBar spinner;
@@ -85,6 +136,7 @@ public class WebActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        newConversation = state == null && getIntent().getBooleanExtra("newConversation", false);
         authority = localAuthority(this);
         homeUrl = "http://" + authority + "/";
         root = Ui.vbox(this, 0);
@@ -125,7 +177,7 @@ public class WebActivity extends Activity {
         Button refresh = Ui.button(this, "刷新", false);
         Button manage = Ui.button(this, "管理", false);
         refresh.setOnClickListener(v -> restart());
-        manage.setOnClickListener(v -> finish());
+        manage.setOnClickListener(v -> launchPhone(true));
         recovery.addView(refresh);
         recovery.addView(manage);
         notice.addView(recovery);
@@ -141,6 +193,9 @@ public class WebActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        reconnectPending = false;
+        ++foreground;
+        newConversation = intent.getBooleanExtra("newConversation", false);
         restart();
     }
 
@@ -149,6 +204,7 @@ public class WebActivity extends Activity {
             recreate();
             return;
         }
+        handlingBack = false;
         loading = false;
         web.stopLoading();
         handler.removeCallbacksAndMessages(null);
@@ -189,7 +245,7 @@ public class WebActivity extends Activity {
                             return;
                         }
                         loading = true;
-                        web.loadUrl(homeUrl);
+                        web.loadUrl(homeUrl + (newConversation ? "#dsh-home" : ""));
                     });
                 });
             } catch (IOException ignored) {
@@ -268,7 +324,7 @@ public class WebActivity extends Activity {
             if (!request.isForMainFrame() || local(uri)) return false;
             if ("dsh-phone".equals(uri.getScheme()) && request.hasGesture()
                     && view.getUrl() != null && local(Uri.parse(view.getUrl()))) {
-                if ("dsh-phone://manage".equals(uri.toString())) finish();
+                if ("dsh-phone://manage".equals(uri.toString())) launchPhone(true);
                 else if ("dsh-phone://refresh".equals(uri.toString())) view.post(WebActivity.this::restart);
                 return true;
             }
@@ -297,6 +353,8 @@ public class WebActivity extends Activity {
             if (!loading || !local(Uri.parse(url))) return;
             loading = false;
             retries = 0;
+            newConversation = false;
+            lastRecovery = 0;
             view.clearHistory();
             notice.setVisibility(View.GONE);
             handler.postDelayed(WebActivity.this::syncSystemBars, 650);

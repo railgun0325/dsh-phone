@@ -143,3 +143,25 @@ test('a failed repair of a shared core cannot delete the current dependencies', 
   assert(!existsSync(f.next))
   assert(existsSync(join(f.current,'node_modules/@deepseek-ai/dsh/package.json')))
 })
+
+test('APK sync reuses the installed core offline and ignores replacement credentials', async t => {
+  const f = await fixture(t)
+  // Managed installations share immutable core directories between releases.
+  const modules = join(f.base, 'cores', 'shared-modules')
+  const { rename } = await import('node:fs/promises')
+  await rename(join(f.old,'node_modules'), modules)
+  await symlink(modules, join(f.old,'node_modules'))
+  const result = f.run('sync', {LATEST:'unreachable'})
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(await realpath(f.current), f.next)
+  assert.equal(await realpath(f.previous), f.old)
+  assert.equal(await realpath(join(f.next,'node_modules')), modules)
+  assert.equal(await readFile(f.key,'utf8'),'sk-savedKey')
+})
+
+test('a switch needs a valid idle session list', async () => {
+  const { ensureIdle } = await import('../scripts/manager.mjs')
+  await assert.rejects(ensureIdle(async () => ({items:[{}, {running:true}]})), /任务正在运行/)
+  await assert.rejects(ensureIdle(async () => null), /无法确认/)
+  await ensureIdle(async () => ({items:[{running:false}]}))
+})

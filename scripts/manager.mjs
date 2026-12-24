@@ -213,6 +213,25 @@ function output(token) {
   if (process.argv[2] !== 'boot') console.log('DSH_LOGIN=' + token)
 }
 
+// A maintenance lock serializes installers, not model turns. Check the live
+// host again immediately before switching, after the potentially long probe.
+export async function ensureIdle(rpc) {
+  const list = await rpc('session/list', { _request: {} })
+  if (!Array.isArray(list?.items)) throw Error('无法确认会话状态，保留当前服务')
+  if (list.items.some(s => s.running)) throw Error('有任务正在运行，完成后再更新或回退')
+}
+
+async function idlePid(dir) {
+  const pid = managedPid(dir)
+  if (pid) {
+    const port = webPort(dir)
+    const rpc = await verifyHost(port, readLogin(read(webLog), port))
+    await ensureIdle(rpc)
+    if (managedPid(dir) !== pid) throw Error('服务状态已变更，请重试')
+  }
+  return pid
+}
+
 export async function main(action, mode, release) {
   process.umask(0o077)
   const old = target(current)
@@ -242,7 +261,9 @@ export async function main(action, mode, release) {
     }
     return
   }
-  if (!['update','deploy','rollback'].includes(action) || !['shizuku','root'].includes(mode)) throw Error('未知维护参数')
+  if (!['sync','update','deploy','rollback'].includes(action) || !['shizuku','root'].includes(mode)) throw Error('未知维护参数')
+  const sync = action === 'sync'
+  if (sync && (!old || mode !== read(join(old, 'mode')))) throw Error('首次使用请先完成部署')
   const rollback = action === 'rollback'
   if (rollback) {
     release = target(previous)
@@ -251,7 +272,9 @@ export async function main(action, mode, release) {
     }
   }
   const input = rollback ? {} : JSON.parse(readFileSync(0, 'utf8'))
-  const key = input.key || oldKey
+  if (sync && mode === 'shizuku' && (String(input.port) !== read(join(old, 'bridge-port')) ||
+      input.bridge !== read(join(old, 'bridge-token')))) throw Error('旧服务属于其他应用，请手动部署')
+  const key = sync ? oldKey : input.key || oldKey
   if (!/^sk-[\w-]{1,197}$/.test(key)) throw Error('没有可沿用的 API Key，请在管理页粘贴有效密钥')
   if (mode === 'shizuku') {
     const token = rollback ? read(join(release,'bridge-token')) : input.bridge
@@ -275,13 +298,15 @@ export async function main(action, mode, release) {
       return
     }
     console.log('正在准备 DSH ' + version)
-    const core = await install(version)
-    replaceLink(join(release, 'node_modules'), join(core, 'node_modules'))
+    // APK-only upgrades must never pull a new core or invoke npm.
+    const modules = sync ? realpathSync(join(old, 'node_modules')) : join(await install(version), 'node_modules')
+    replaceLink(join(release, 'node_modules'), modules)
     savePrivate(join(release, 'mode'), mode)
   }
+  if (sync) await idlePid(old)
   await rehearse(release)
   const stale = target(previous)
-  await stop(managedPid(old))
+  await stop(await idlePid(old))
   let token
   try {
     token = await start(release, key)
@@ -335,7 +360,7 @@ function finalize(release, stale) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const release = resolve(import.meta.dirname)
   main(process.argv[2], process.argv[3], release).catch(err => {
-    if (['deploy','update'].includes(process.argv[2])) {
+    if (['deploy','update','sync'].includes(process.argv[2])) {
       try { discard(release) } catch { /* preserve the original failure */ }
     }
     console.error((err.message || String(err)).replace(/(token=|sk-)[^\s]+/g, '[hidden]').slice(0, 600))

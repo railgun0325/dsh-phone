@@ -21,7 +21,7 @@ import android.widget.TextView;
 
 import static com.dsh.phone.common.Ui.dp;
 
-/** The deployment and maintenance page remains underneath WebActivity. */
+/** Launches the conversation directly. Settings are built only on explicit request. */
 public abstract class WizardActivity extends Activity {
     private static final String KEY_DEPLOYED = "deployed";
     private static final String LEGACY_KEY = "api_key";
@@ -34,7 +34,10 @@ public abstract class WizardActivity extends Activity {
     private ProgressBar progress;
     private LinearLayout maintenance;
     private final StringBuilder logBuf = new StringBuilder();
-    private boolean expanded;
+    private boolean expanded, starting, fromWeb;
+    private Button retry, manage;
+    private LinearLayout recovery;
+    protected abstract void syncClient() throws Exception;
     private volatile boolean deploying;
 
     protected abstract String modeLabel();
@@ -58,8 +61,18 @@ public abstract class WizardActivity extends Activity {
         }
     }
 
+    private String clientBuild() {
+        try {
+            return bundledVersion() + "/" + getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return bundledVersion();
+        }
+    }
+
     protected boolean isDeployed() {
-        return "1".equals(prefs().getString(KEY_DEPLOYED, null));
+        // 0.2 used the same marker but did not have a managed host or login.
+        return "1".equals(prefs().getString(KEY_DEPLOYED, null))
+            && getSharedPreferences("dsh-phone", MODE_PRIVATE).contains("web-token");
     }
 
     protected SharedPreferences prefs() {
@@ -71,13 +84,54 @@ public abstract class WizardActivity extends Activity {
             if (isFinishing() || isDestroyed()) return;
             Intent i = new Intent(this, shellActivityClass());
             i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (!fromWeb && !getIntent().getBooleanExtra("manage", false)) i.putExtra("newConversation", true);
+            if (starting) i.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
             startActivity(i);
+            finish();
         });
     }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        fromWeb = getIntent().getBooleanExtra("fromWeb", false);
+        if (isDeployed() && !getIntent().getBooleanExtra("manage", false)) {
+            starting = true;
+            showConnection();
+            launch();
+            return;
+        }
+        showSettings();
+    }
+
+    private void showConnection() {
+        LinearLayout page = Ui.vbox(this, 28);
+        page.setGravity(Gravity.CENTER);
+        progress = new ProgressBar(this);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(Ui.accent(this)));
+        page.addView(progress, dp(this, 28), dp(this, 28));
+        statusView = hint("正在连接…");
+        statusView.setGravity(Gravity.CENTER);
+        statusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        page.addView(statusView, lp(14));
+        recovery = Ui.row(this);
+        retry = Ui.button(this, "重试", true);
+        retry.setOnClickListener(v -> launch());
+        manage = Ui.button(this, "手机管理", false);
+        manage.setOnClickListener(v -> {
+            starting = false;
+            getIntent().putExtra("manage", true);
+            showSettings();
+            renderLog();
+        });
+        recovery.addView(retry, Ui.weight());
+        recovery.addView(new View(this), dp(this, 10), 1);
+        recovery.addView(manage, Ui.weight());
+        page.addView(recovery, lp(16));
+        Ui.mount(this, page);
+    }
+
+    private void showSettings() {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout body = Ui.vbox(this, 20);
@@ -93,11 +147,20 @@ public abstract class WizardActivity extends Activity {
         scroll.addView(centered, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         LinearLayout brand = Ui.row(this);
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(getApplicationInfo().icon);
-        brand.addView(icon, dp(this, 56), dp(this, 56));
+        if (fromWeb) {
+            Button back = Ui.button(this, "‹", false);
+            back.setContentDescription("返回对话");
+            back.setTextSize(28);
+            back.setBackgroundResource(android.R.drawable.list_selector_background);
+            back.setOnClickListener(v -> finish());
+            brand.addView(back, dp(this, 48), dp(this, 48));
+        } else {
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(getApplicationInfo().icon);
+            brand.addView(icon, dp(this, 56), dp(this, 56));
+        }
         LinearLayout identity = Ui.vbox(this, 0);
-        identity.addView(Ui.text(this, "DSH Phone", 25, true));
+        identity.addView(Ui.text(this, isDeployed() ? "手机管理" : "设置 DSH Phone", 23, true));
         String version = bundledVersion();
         identity.addView(hint(modeLabel() + (version.isEmpty() ? "" : "   ·   v" + version)));
         brand.addView(identity, Ui.weight());
@@ -113,7 +176,7 @@ public abstract class WizardActivity extends Activity {
         summary.addView(statusView, Ui.weight());
         body.addView(summary, lp(20));
 
-        open = Ui.button(this, "打开 DSH", true);
+        open = Ui.button(this, fromWeb ? "重新连接" : "打开 DSH", !fromWeb);
         open.setOnClickListener(v -> launch());
         body.addView(open, lp(12));
 
@@ -143,18 +206,28 @@ public abstract class WizardActivity extends Activity {
             .setNegativeButton("取消", null)
             .setPositiveButton("回退", (dialog, which) -> runTask("回退核心", false, () -> {
                 rollbackCore();
-                prefs().edit().remove("client-version").apply();
+                prefs().edit().putString("client-version", clientBuild()).apply();
                 return "已回退，可打开 DSH";
             })).show());
         maintenance.addView(rollback, lp(8));
 
+        Button configure = Ui.button(this, "密钥与部署", false);
+        configure.setVisibility(isDeployed() ? View.VISIBLE : View.GONE);
+        body.addView(configure, lp(16));
         LinearLayout setup = card(body);
+        setup.setVisibility(isDeployed() ? View.GONE : View.VISIBLE);
+        configure.setOnClickListener(v -> {
+            boolean expand = setup.getVisibility() != View.VISIBLE;
+            setup.setVisibility(expand ? View.VISIBLE : View.GONE);
+            configure.setText(expand ? "收起密钥与部署" : "密钥与部署");
+            if (!expand) keyInput.getText().clear();
+        });
         setup.addView(Ui.text(this, "DeepSeek API Key", 16, true));
         keyInput = Ui.keyField(this, "粘贴 sk- 开头的密钥");
         // Migrate an older installation once. New deployments keep the key in
         // Termux only. Never put its value in saved state, logs or Intents.
         String saved = prefs().getString(LEGACY_KEY, "");
-        if (validKey(saved)) keyInput.setText(saved);
+        if (!isDeployed() && validKey(saved)) keyInput.setText(saved);
         setup.addView(keyInput, lp(12));
         setup.addView(hint("密钥保存在手机的 Termux 中。调用模型时会发送给 API 服务。"), lp(8));
         deployBtn = Ui.button(this, "一键部署", !isDeployed());
@@ -181,12 +254,8 @@ public abstract class WizardActivity extends Activity {
 
         Ui.mount(this, scroll);
         setBusy(false);
-        // The previous Web client may not have a sidebar entry for management.
-        // Keep the wizard accessible until the bundled client has been deployed.
-        if (isDeployed() && !version.equals(prefs().getString("client-version", null))) {
-            setStatus("请点「重新部署」更新手机工具和界面，密钥可留空。");
-        } else if (state == null && isDeployed() && !getIntent().getBooleanExtra("manage", false)) {
-            launch();
+        if (isDeployed() && !clientBuild().equals(prefs().getString("client-version", null))) {
+            setStatus("手机工具待更新，请展开「密钥与部署」。密钥留空即可沿用。");
         }
     }
 
@@ -224,7 +293,7 @@ public abstract class WizardActivity extends Activity {
         runOnUiThread(() -> {
             logBuf.append(line);
             if (logBuf.length() > 60000) logBuf.delete(0, logBuf.length() - 60000);
-            renderLog();
+            if (logView != null) renderLog();
         });
     }
 
@@ -242,6 +311,11 @@ public abstract class WizardActivity extends Activity {
     private void setBusy(boolean busy) {
         deploying = busy;
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (starting) {
+            recovery.setVisibility(busy ? View.GONE : View.VISIBLE);
+            statusView.setTextColor(Ui.muted(this));
+            return;
+        }
         statusView.setPadding(busy ? dp(this, 10) : 0, 0, 0, 0);
         statusView.setTextColor(Ui.accent(this));
         open.setVisibility(isDeployed() ? View.VISIBLE : View.GONE);
@@ -256,6 +330,20 @@ public abstract class WizardActivity extends Activity {
 
     private void launch() {
         runTask("启动 DSH", true, () -> {
+            String version = clientBuild();
+            if (starting && !version.equals(prefs().getString("client-version", null))) {
+                setStatus("正在更新手机工具，保留会话和密钥…");
+                try {
+                    syncClient();
+                    prefs().edit().putString("client-version", version).apply();
+                    return "手机工具已更新";
+                } catch (Exception failure) {
+                    log("未切换手机工具 · " + failure.getMessage());
+                    // Preserve access during a running turn or a failed trial.
+                    runOnUiThread(() -> android.widget.Toast.makeText(this,
+                        "沿用已有服务。手机工具可稍后在「手机管理」更新。", android.widget.Toast.LENGTH_LONG).show());
+                }
+            }
             resumeDsh();
             return "本机服务已启动";
         });
@@ -276,7 +364,7 @@ public abstract class WizardActivity extends Activity {
         keyInput.clearFocus();
         runTask("部署", true, () -> {
             doDeploy(key);
-            prefs().edit().putString(KEY_DEPLOYED, "1").putString("client-version", bundledVersion()).remove(LEGACY_KEY).apply();
+            prefs().edit().putString(KEY_DEPLOYED, "1").putString("client-version", clientBuild()).remove(LEGACY_KEY).apply();
             runOnUiThread(() -> keyInput.getText().clear());
             return "部署完成";
         });
@@ -296,6 +384,7 @@ public abstract class WizardActivity extends Activity {
                 String result = task.run();
                 log(result);
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     setBusy(false);
                     setStatus(result);
                     if (enterShell) openShell();
@@ -306,6 +395,7 @@ public abstract class WizardActivity extends Activity {
                 // A failed check, network timeout or denied permission must never
                 // terminate a healthy server or a previously working installation.
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     setBusy(false);
                     statusView.setTextColor(Ui.error(this));
                     setStatus(label + "失败 · " + (detail.length() > 110 ? "请查看运行记录" : detail));

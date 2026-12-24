@@ -24,6 +24,7 @@ public abstract class PhoneActivity extends WizardActivity {
 
     @Override protected boolean requiresApiKey() { return false; }
     @Override protected Class<?> shellActivityClass() { return WebActivity.class; }
+    @Override protected void syncClient() throws Exception { install("sync", ""); }
     @Override protected void doDeploy(String apiKey) throws Exception { install("deploy", apiKey); }
     @Override protected void updateCore() throws Exception { install("update", ""); }
     @Override protected String checkCoreUpdate() throws Exception {
@@ -50,7 +51,7 @@ public abstract class PhoneActivity extends WizardActivity {
     private void install(String action, String key) throws Exception {
         runOnUiThread(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         try {
-            prepareChannel(true);
+            prepareChannel(!action.equals("sync"));
             if (key.isEmpty()) {
                 execute("test -s " + HOME + "/.dsh-api-key || { echo '没有保存的 API Key，请先粘贴密钥'; exit 1; }", null, 10000);
             }

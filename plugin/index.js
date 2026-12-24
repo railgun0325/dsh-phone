@@ -497,8 +497,16 @@ export function apply(ctx) {
       // stale file count as a successful dump.
       const command = 'tmp=$(mktemp /data/local/tmp/dsh-ui.XXXXXXXX) || exit 1; '
         + 'trap \'rm -f "$tmp"\' EXIT; uiautomator dump "$tmp" >&2 && cat "$tmp"'
-      const res = await run(command, { timeout: 80000, signal: exec.signal })
-      const xml = res.stdout.trim()
+      const dump = () => run(command, { timeout: 40000, signal: exec.signal })
+      let res = await dump()
+      let xml = res.stdout.trim()
+      // A newly attached WebView can appear as a single unlabeled surface
+      // until accessibility connects. Retry observation only, never input.
+      if (res.ok && xml.includes('class="android.webkit.WebView"') &&
+          !/(?:text|content-desc)="[^"]+"/.test(xml) && !exec.signal?.aborted) {
+        res = await dump()
+        xml = res.stdout.trim()
+      }
       if (!res.ok || !/<hierarchy\b/.test(xml) || !xml.endsWith('</hierarchy>')) {
         return { ok: false, error: res.stderr.trim().slice(-1000) || '未得到完整 UI 层级，请确认屏幕已解锁、动画已停止。' }
       }

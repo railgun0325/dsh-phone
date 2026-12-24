@@ -71,9 +71,17 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function PhoneActions({ wide }) {
+    function PhoneActions({ wide }, ctx) {
+      // The narrow desktop rail already has fixed buttons for search and
+      // workspaces. Only the expanded sidebar has room for phone controls.
+      if (!wide) return null;
       const link = (action, title, path) => h('a', {
         href: 'dsh-phone://' + action, title, 'aria-label': title,
+        onClick: () => {
+          if (visible('[data-sidebar-drawer]:not([data-sidebar-collapsed])').length) {
+            ctx.layout.toggleSidebar();
+          }
+        },
         style: {
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           gap: 7, minHeight: 44, whiteSpace: 'nowrap', flex: 1, fontSize: 14, textDecoration: 'none',
@@ -82,26 +90,52 @@ window.__ModuleLoader__.load({
       }, h('svg', {
         viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': true,
         fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round'
-      }, h('path', { d: path })), wide && title);
-      return h('div', { style: { display: 'flex', flex: 1, flexDirection: wide ? 'row' : 'column' } },
+      }, h('path', { d: path })), title);
+      return h('div', { style: { display: 'flex', flex: 1 } },
         link('manage', '手机管理', 'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2M11 18h2'),
         link('refresh', '刷新', 'M20 5v6h-6M20 11a8 8 0 1 0-1 5'));
+    }
+
+    // Only a launcher cold start requests the composer. Switching apps or
+    // dismissing settings must preserve the current session and its draft.
+    function openComposer(ctx) {
+      if (window.location?.hash !== '#dsh-home') return () => {};
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      const observer = new MutationObserver(check);
+      const timeout = setTimeout(stop, 15000);
+      function stop() {
+        observer.disconnect();
+        clearTimeout(timeout);
+      }
+      function check() {
+        if (visible('[data-conversation-variant="hero"]').length) {
+          stop();
+        } else if (visible('[data-conversation-tabs]').length) {
+          stop();
+          ctx.get('uiWorkspace').startSession();
+        }
+      }
+      observer.observe(document.body, { childList: true, subtree: true });
+      check();
+      return stop;
     }
 
     function apply(ctx) {
       if (/; wv\)/.test(navigator.userAgent)) {
         ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
           name: 'sidebar.footer.action', id: 'dsh-phone-actions'
-        }, PhoneActions));
+        }, props => PhoneActions(props, ctx)));
       }
       ctx.effect(() => {
         const style = document.createElement('style');
         style.dataset.plugin = 'dsh-android-control';
         style.textContent = css;
         document.head.appendChild(style);
+        const stop = openComposer(ctx);
         const back = event => onBack(ctx, event);
         window.addEventListener('dsh-phone:back', back);
         return () => {
+          stop();
           style.remove();
           window.removeEventListener('dsh-phone:back', back);
         };
