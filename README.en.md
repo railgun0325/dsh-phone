@@ -4,7 +4,7 @@
 
 Run [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) in Termux and open its authenticated local UI in an Android WebView. The companion plugin provides 28 Android tools. Model requests still use the configured online provider and may incur charges.
 
-This branch builds **v0.3.0** with DSH `0.3.0-rc.4` as its first-install baseline. Full device acceptance on Xiaomi 17 Pro is pending. Published [releases](https://github.com/railgun0325/dsh-phone/releases) may differ.
+This branch builds **v0.3.1** with DSH `0.3.0-rc.4` as its first-install baseline. A Xiaomi 17 Pro running Android 17 completed a real model turn with an Android shell tool call. HyperOS can still suspend the app when the screen locks. Published [releases](https://github.com/railgun0325/dsh-phone/releases) may differ.
 
 ## Choose a build
 

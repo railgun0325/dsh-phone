@@ -3,7 +3,7 @@
 # No Gradle, no AndroidX: aapt2 compile/link + javac + d8 + zipalign + apksigner.
 #
 # Usage: ANDROID_SDK_ROOT=/path/to/sdk bash tools/build-apk.sh <root|shizuku>
-# Env:   VERSION_CODE (default 16), VERSION_NAME (default 0.3.0)
+# Env:   VERSION_CODE (default 17), VERSION_NAME (default 0.3.1)
 #        ANDROID_KEYSTORE — optional path to an existing DSH Phone signing key
 #        DSH_PREVIEW=1 — install Shizuku alongside an older, differently signed APK
 set -euo pipefail
@@ -29,8 +29,8 @@ done
 if [ -n "${JAVA_HOME:-}" ]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 command -v javac >/dev/null || { echo "javac not on PATH (need JDK 17)" >&2; exit 2; }
 
-VERSION_CODE=${VERSION_CODE:-16}
-VERSION_NAME=${VERSION_NAME:-0.3.0}
+VERSION_CODE=${VERSION_CODE:-17}
+VERSION_NAME=${VERSION_NAME:-0.3.1}
 
 ASSETS=$REPO/assets
 PROJ=$REPO/app/$FLAVOR

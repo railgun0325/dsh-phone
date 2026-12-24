@@ -15,8 +15,8 @@ on:
       - '.github/workflows/android.yml'
 
 env:
-  VERSION_CODE: '16'
-  VERSION_NAME: '0.3.0'
+  VERSION_CODE: '17'
+  VERSION_NAME: '0.3.1'
 
 jobs:
   build:

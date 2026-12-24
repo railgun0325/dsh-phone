@@ -12,6 +12,7 @@ import com.dsh.phone.common.Ui;
 
 import com.dsh.phone.common.Assets;
 import com.dsh.phone.common.PhoneActivity;
+import com.dsh.phone.common.WebActivity;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -35,7 +36,7 @@ public class MainActivity extends PhoneActivity {
     @Override protected String backend() { return "shizuku"; }
 
     @Override protected void addServiceButtons(LinearLayout body) {
-        body.addView(hint("重启手机后请先启动 Shizuku。小米设备若在锁屏后断网，请检查 Termux 和本应用的后台省电设置。"), lp(12));
+        body.addView(hint("使用移动数据时，请保留 Termux 通知和 Shizuku 服务。重启手机后，需通过无线调试或电脑重新启动 Shizuku。"), lp(12));
         LinearLayout links = Ui.row(this);
         for (String pkg : new String[]{SHIZUKU, "com.termux"}) {
             Button open = Ui.button(this, "打开 " + (pkg.equals(SHIZUKU) ? "Shizuku" : "Termux"), false);
@@ -56,6 +57,25 @@ public class MainActivity extends PhoneActivity {
         } catch (PackageManager.NameNotFoundException ignored) { return false; }
     }
 
+    private boolean awaitBinder() {
+        for (int i=0; i<25 && !ShizukuExec.binderReady(); i++) SystemClock.sleep(100);
+        return ShizukuExec.binderReady();
+    }
+
+    @Override protected void resumeDsh() throws Exception {
+        if (!awaitBinder() && getSharedPreferences("dsh-phone", MODE_PRIVATE).contains("web-token")) {
+            // A live DSH Web session has its own authentication. Reconnecting
+            // to it does not require the system command channel.
+            if (!WebActivity.reachable(this))
+                throw new Exception("本机 DSH 未响应，请先打开 Termux。若服务已停止，需要启动 Shizuku 后重试。");
+            String notice = "正在连接已有会话。系统操作需恢复 Shizuku。";
+            log(notice);
+            runOnUiThread(() -> android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_LONG).show());
+            return;
+        }
+        super.resumeDsh();
+    }
+
     private void ensureShizuku() throws Exception {
         if (!installed(SHIZUKU)) {
             Assets.extract(this, "shizuku.apk", new File(getFilesDir(), "shizuku.apk"));
@@ -65,8 +85,7 @@ public class MainActivity extends PhoneActivity {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
             throw new Exception("请安装并启动 Shizuku，完成无线调试配对后返回重试。");
         }
-        for (int i=0; i<25 && !ShizukuExec.binderReady(); i++) SystemClock.sleep(100);
-        if (!ShizukuExec.binderReady()) {
+        if (!awaitBinder()) {
             throw new Exception("Shizuku 未运行。请在 Shizuku 中通过无线调试启动，重启手机后需再启动一次。若启动后立即停止，请使用项目的启动助手。");
         }
         if (!ShizukuExec.hasPermission()) {
@@ -101,6 +120,7 @@ public class MainActivity extends PhoneActivity {
                 }
             }
         }
+        ensureTermuxService();
         // Probe run-as independently. Non-debuggable distributions require
         // Termux's official RUN_COMMAND contract, not a four-minute bootstrap wait.
         ShizukuExec.Result probe = ShizukuExec.exec("run-as com.termux id -u", 8000);
@@ -111,7 +131,6 @@ public class MainActivity extends PhoneActivity {
         } else {
             if (!bootstrapReady()) {
                 if (!install) throw new Exception("请先打开 Termux 完成初始化，再重新部署");
-                ShizukuExec.exec("am start -n com.termux/.app.TermuxActivity", 15000);
                 setStatus("正在等待 Termux 初始化…");
                 int attempts = 90;
                 while (!bootstrapReady()) {
@@ -129,6 +148,26 @@ public class MainActivity extends PhoneActivity {
                 checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
             runOnUiThread(() -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 9002));
         }
+    }
+
+    // run-as alone leaves the UID cached on HyperOS. In that state Android
+    // can block even 127.0.0.1 after a Termux:API receiver goes into the background.
+    private void ensureTermuxService() throws Exception {
+        String active = "dumpsys activity services com.termux/.app.TermuxService 2>/dev/null | grep -q 'isForeground=true'";
+        if (ShizukuExec.exec(active, 8000).ok() && (!isDeployed() || WebActivity.reachable(this))) return;
+        log("正在打开 Termux 以保持本机服务联网，请保留终端会话。");
+        ShizukuExec.Result launch = ShizukuExec.exec("am start -W -n com.termux/.app.TermuxActivity", 16000);
+        if (!launch.ok()) throw new Exception("请手动打开 Termux，保留一个终端会话后重试。");
+        int remaining = 60;
+        while (!ShizukuExec.exec(active, 8000).ok()) {
+            if (--remaining == 0) throw new Exception("请打开 Termux 完成初始化并保留运行通知，再返回本应用。");
+            SystemClock.sleep(1200);
+        }
+        // Bring the existing activity back only if the user has stayed in
+        // Termux. REORDER_TO_FRONT keeps this deployment thread and its UI.
+        String component = getComponentName().flattenToString();
+        ShizukuExec.exec("if dumpsys window | grep mCurrentFocus= | grep -Fq 'com.termux/'; then " +
+            "am start -W -f 0x10020000 -n " + quote(component) + "; fi", 16000);
     }
 
     private boolean bootstrapReady() throws Exception {

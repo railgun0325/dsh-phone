@@ -82,7 +82,7 @@ function profile(release, home) {
   replaceLink(path, join(release, 'plugin'))
 }
 
-function launch(release, home, port, log, key) {
+function launch(release, home, port, log, key, patch = join(release,'cordis.patch.yml')) {
   profile(release, home)
   const env = {
     ...process.env, DSH_HOME:home, DSH_ANDROID_BACKEND:read(join(release, 'mode')),
@@ -94,7 +94,7 @@ function launch(release, home, port, log, key) {
   try {
     const child = spawn(process.execPath, ['--expose-internals',
       join(release, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), 'web',
-      '--patch', join(release, 'cordis.patch.yml'), '--host', '127.0.0.1',
+      '--patch', patch, '--host', '127.0.0.1',
       '--port', String(port), '--no-open'], {
       detached:true, stdio:['ignore',fd,fd], cwd:homedir(), env
     })
@@ -127,14 +127,20 @@ function managedPid(release) {
   if (cmd.includes(join(release, 'cordis.patch.yml')) && cmd.includes('web')) return pid
 }
 
-async function ready(child, log, port) {
+async function ready(child, log, port, documents) {
   for (let i=0; i<300; i++) {
     if (child.exitCode !== null || child.signalCode) break
     const text = read(log)
     const actual = port || Number(/^dsh web: http:\/\/127\.0\.0\.1:(\d+)\//m.exec(text)?.[1])
     const token = readLogin(text, actual)
     if (token) {
-      await verifyHost(actual, token)
+      const rpc = await verifyHost(actual, token)
+      if (documents) {
+        const result = await rpc('workspace/initializeDefault', {})
+        if (!result?.workspace?.path || !realpathSync(result.workspace.path).startsWith(realpathSync(documents) + '/')) {
+          throw Error('默认工作区未正确创建')
+        }
+      }
       return token
     }
     await delay(300)
@@ -161,8 +167,18 @@ export async function rehearse(release) {
   const log = join(temp, 'startup.log')
   let child
   try {
-    child = launch(release, join(temp, 'home'), 0, log, '')
-    await ready(child, log, 0)
+    const source = join(release, 'cordis.patch.yml')
+    const documents = join(temp, 'Documents')
+    const patch = join(temp, 'cordis.patch.yml')
+    // Test first launch without creating a workspace in the user's real profile.
+    // Old releases without the directory override must remain rollback targets.
+    const original = read(source)
+    const trial = original.replace('documentsDirectory: /data/data/com.termux/files/home/Documents',
+      'documentsDirectory: ' + JSON.stringify(documents))
+    const checkWorkspace = trial !== original
+    if (checkWorkspace) savePrivate(patch, trial + '\n')
+    child = launch(release, join(temp, 'home'), 0, log, '', checkWorkspace ? patch : source)
+    await ready(child, log, 0, checkWorkspace ? documents : null)
     rmSync(join(base, 'probe-error.log'), {force:true})
   } catch (err) {
     const diagnostic = read(log).replace(/(token=|sk-)[^\s]+/g, '[hidden]').slice(-4000)

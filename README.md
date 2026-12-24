@@ -6,7 +6,7 @@
 
 ## 选择安装包
 
-本分支为 **v0.3.0 候选构建**。首装基线为 DSH `0.3.0-rc.4`。完整 APK 在小米 17 Pro 上的端到端验收仍待完成。[已发布版本](https://github.com/railgun0325/dsh-phone/releases)与本分支的功能可能不同。
+本分支为 **v0.3.1 候选构建**。首装基线为 DSH `0.3.0-rc.4`。已在小米 17 Pro（Android 17）验证中文输入、模型调用安卓工具和真实命令回传。锁屏后仍可能遇到系统冻结，详见[排障手册](docs/TROUBLESHOOTING.md)。[已发布版本](https://github.com/railgun0325/dsh-phone/releases)与本分支的功能可能不同。
 
 | 安装包 | 使用场景 | 授权方式 |
 |---|---|---|
@@ -24,6 +24,12 @@
 
 升级自 0.2 时需执行一次部署。新版把会话和设置放在 `~/.dsh-phone/data`，保留原来的 `~/.dsh`，不会自动导入旧会话。更新核心先试启动新版本，再切换服务。回退仅恢复上一份程序和插件，共用现有数据。应用本身及 Android 兼容代码的更新仍需更换 APK。
 
+## 外出时能用吗
+
+系统操作需要 Shizuku 服务持续运行，管理界面可以关闭。启动后插件通过手机回环地址调用服务，日常使用无需电脑常连。离开 Wi-Fi 后，只要服务仍在、移动数据可访问模型接口，就可以继续聊天和操作手机。完全断网时无法请求在线模型。
+
+重启手机或 Shizuku 被系统结束后，要先连接可用的 Wi-Fi 通过无线调试启动，或通过 USB 连接已授权的电脑启动。如果 DSH 还在运行，应用会尝试重新打开已有网页会话。该状态下依赖 Shizuku 的系统工具仍然不可用。
+
 ## 权限与隐私
 
 - Shizuku 提供系统 shell 能力。Root 版还可运行超级用户命令。只加载可信插件，核实可能改动手机或发送信息的工具调用。
@@ -40,7 +46,7 @@ bash tools/preflight.sh
 DSH_PREVIEW=1 bash tools/build-apk.sh shizuku
 bash tools/build-apk.sh shizuku
 bash tools/build-apk.sh root
-python3 tools/verify-apk.py out-release/*v0.3.0.apk
+python3 tools/verify-apk.py out-release/*v0.3.1.apk
 ```
 
 产物在 `out-release/`。构建器校验第三方文件的 SHA-256、APK 签名及脚本和插件内容。签名默认使用本地 `apk/debug.keystore`，不存在时创建。可以通过 `ANDROID_KEYSTORE` 指向兼容的历史签名库。妥善保存签名库，避免提交到 Git 或作为 CI 产物上传。Windows 的两个标准版脚本位于 `app/{root,shizuku}/build-apk.ps1`。

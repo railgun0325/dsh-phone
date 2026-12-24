@@ -56,10 +56,32 @@ public class WebActivity extends Activity {
     private boolean loading, rendererGone;
     private ValueCallback<Uri[]> fileCallback;
 
+    private static String localAuthority(android.content.Context context) {
+        return context.getPackageName().endsWith(".preview") ? "127.0.0.1:3081" : "127.0.0.1:3080";
+    }
+
+    /** Probe without sharing any credentials. An HTTP 401 is a live server. */
+    public static boolean reachable(android.content.Context context) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://" + localAuthority(context) + "/").openConnection(Proxy.NO_PROXY);
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
+            c.setConnectTimeout(1800);
+            c.setReadTimeout(1800);
+            int code = c.getResponseCode();
+            return code > 0 && code < 500;
+        } catch (IOException ignored) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        authority = getPackageName().endsWith(".preview") ? "127.0.0.1:3081" : "127.0.0.1:3080";
+        authority = localAuthority(this);
         homeUrl = "http://" + authority + "/";
         LinearLayout root = Ui.vbox(this, 0);
         LinearLayout bar = Ui.row(this);

@@ -6,6 +6,17 @@
 - 相同包名和签名才可以覆盖安装。遇到「签名不一致」请保留旧版及 Termux 数据。并排安装只隔离 Android 应用和服务端口，Termux、系统权限状态、API Key 和 0.3 运行目录会共用。
 - 仅在已配置 su 的手机上选择 Root 版。应用安装组件需要超级用户权限。Termux 发起系统操作时也可能触发独立的 su 授权。
 
+## 用 Installer X 更新小米 17 Pro
+
+这台手机后续使用 Installer X Revived 安装 DSH Phone。脚本显式指定安装活动，不更改系统默认应用，也不会回退到系统安装器。Mac 需配置 Android SDK、JDK 和 adb。第一行只检查 APK 签名及 Installer X 可用性，第二行传输 APK 并打开 Installer X。
+
+```bash
+bash tools/install-installerx.sh --check "$serial" out-release/dsh-phone-shizuku-preview-v0.3.1.apk
+bash tools/install-installerx.sh "$serial" out-release/dsh-phone-shizuku-preview-v0.3.1.apk
+```
+
+将 `serial` 设为 `adb devices` 中已配对手机的序列号。在 Installer X 内确认安装，核对安装后的程序版本。脚本不会修改 Installer X 的权限设置。
+
 ## 免 Root 安装
 
 1. 在 Android 11 或更新系统上，按 [Shizuku 官方指南](https://shizuku.rikka.app/guide/setup/)完成无线调试配对和启动。应用内也可以从「一键部署」打开随包附带的 Shizuku 安装界面。重启手机后需重新启动 Shizuku。
@@ -16,6 +27,10 @@
 6. 自动进入网页后，从「管理」返回原生页面。相机、麦克风、位置及通知功能根据需要在系统设置中授权给对应应用。锁屏后后台联网取决于系统省电策略。
 
 如果已配对的电脑可用，Shizuku 旧版启动脚本遇到库加载失败时，可以使用 `bash tools/start-shizuku.sh <adb-serial>`。它只在已授权的设备上调用已安装版本的启动器并检查进程。无需将配对码写入文件。
+
+## 从 0.3.0 更新
+
+同签名覆盖安装后，点「管理 → 重新部署」，让 Termux 收到新的工作区配置。保留原来的密钥和会话。新用户首次打开时，默认工作区位于 Termux 私有的 `~/Documents/deepseek-harness/default-workspace`，无需授权访问共享存储。已有工作区不会被替换。
 
 ## 从 0.2 升级
 

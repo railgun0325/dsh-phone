@@ -39,8 +39,13 @@ test('a login page, wrong RPC and inactive plugin cannot pass an update', async 
   assert.equal(typeof await check(), 'function')
 })
 
+test('the Android profile gives the upstream workspace controller a private Documents path', async () => {
+  const patch = await readFile(new URL('../scripts/cordis.patch.yml', import.meta.url), 'utf8')
+  assert.match(patch, /- id: workspace-controller\s+name: "@deepseek-ai\/dsh-api-workspace-controller"\s+config:\s+documentsDirectory: \/data\/data\/com\.termux\/files\/home\/Documents\s*$/m)
+})
+
 const modules = process.env.DSH_MODULES
-test('real DSH web boots a disposable profile and activates the mobile plugin', {skip:!modules, timeout:120000}, async t => {
+test('real DSH web boots a disposable profile, creates a workspace and activates the plugin', {skip:!modules, timeout:120000}, async t => {
   const home = await mkdtemp(join(tmpdir(), 'phone-smoke-'))
   t.after(() => rm(home, {recursive:true, force:true}))
   const rel = join(home, '.dsh-phone/releases/test')

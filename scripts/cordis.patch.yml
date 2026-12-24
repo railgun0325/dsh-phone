@@ -2,3 +2,9 @@
 - insert:
     - id: android-control
       name: dsh-android-control
+# Android has no XDG/OS Documents resolver. Keep the default workspace in
+# Termux private storage and let the upstream registry handle existing data.
+- id: workspace-controller
+  name: "@deepseek-ai/dsh-api-workspace-controller"
+  config:
+    documentsDirectory: /data/data/com.termux/files/home/Documents

@@ -2,6 +2,18 @@
 
 ## 0.3 版本
 
+### 小米 ADB 安装报 Invalid apk
+
+先核对 APK 的签名和 SHA-256。若系统安装日志同时显示 `Unknown authority guard`，小米的 ADB 安装确认页无法调用 GuardProvider。本项目在小米 17 Pro 上使用 [Installer X 更新流程](INSTALL.md#用-installer-x-更新小米-17-pro)。不要通过关闭安装检查解决。
+
+### 首页停在「选择一个工作区开始」
+
+0.3.0 的自动创建流程无法识别 Android 文档目录。升级到 0.3.1 后重新部署，再回到首页。若已有会话，系统可能保留手动选择工作区的状态。
+
+### 亮屏后页面不动，Shizuku 却显示正常
+
+HyperOS 可能在熄屏后同时冻结网络和应用，即便 Termux 通知仍在，也可能无法访问手机自己的 127.0.0.1。点「管理 → 打开 DSH」让应用检查网络并唤起 Termux。若仍不通，点「打开 Termux」，等到终端就绪，再返回应用。不要结束 Termux 会话。长期后台运行取决于系统策略，按需检查 Termux、Termux:API 和 DSH Phone 的后台省电选项。
+
 ### 安装包提示签名冲突
 
 保留原应用和 Termux。使用包名带 `.preview` 的 Shizuku 预览版，或用原签名库重新构建标准版。预览版需要独立的 Shizuku 授权。

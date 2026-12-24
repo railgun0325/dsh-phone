@@ -4,6 +4,8 @@
 
 | 症状 | 可能原因 | 新版处理 | 检查 |
 |---|---|---|---|
+| 首页提示选择工作区且无法输入 | Android 不提供桌面系统的 Documents 目录查询 | 配置上游 workspace-controller 的 documentsDirectory | 独立试启动调用 workspace/initializeDefault 并确认实际目录在临时空间内 |
+| 锁屏后本机网页和工具同时超时 | HyperOS 可冻结 Termux 或桥服务，进程存活不等于可联网 | 管理页启动时检查 Termux 前台服务和本机 HTTP 响应，必要时让 Termux 回到前台 | 真机观察冻结、打开 Termux 后重新执行健康检查 |
 | 旧核心一直不更新 | 历史部署标记跳过更新，或向全局 npm 目录打旧补丁 | 独立的核心和发布目录，解析 npm latest 后试启动 | `tests/releases.mjs` 检查无效版本、试启动失败、切换失败、回退和重复更新 |
 | Android 上锁、终端或图像处理不可用 | 缺少面向 Bionic 的原生依赖 | 编译上游 flock、PTY，安装对应版本的 sharp WASM | `android-runtime.mjs` 检查锁冲突、模块加载和图片编码 |
 | 网页显示但插件未加载 | 登录页或错误 RPC 也可能返回 HTTP 200 | 校验 303、签名 Cookie、请求 ID、会话列表和插件状态 | `tests/host-api.mjs`，含可选的真实 DSH 启动 |
@@ -12,7 +14,14 @@
 | 工具返回成功但手机没响应 | 退出码为 0，实际内容包含系统拒绝或空结果 | 专用工具识别权限错误、无效层级和 Termux:API 错误 | `tests/plugin-control.mjs` 和真机 UI 回读 |
 | 升级后仍执行旧脚本 | 多个打包入口维护不同资源列表 | 统一清单，检查 APK 中每个文件的实际内容 | `tools/preflight.sh` 与 `tools/verify-apk.py` |
 
-验证命令见[开发验证](ARCHITECTURE.md#开发验证)。Android 17 的独立 Termux 环境已验证文件锁、PTY、sharp、DSH 登录和会话创建。待验证项包括成品 APK 在 HyperOS 上的部署、授权回调、WebView 键盘、工具对真实界面的作用、锁屏网络、真实模型回复与跨版本回退。桌面端测试和本地健康检查不能替代这些验收。
+验证命令见[开发验证](ARCHITECTURE.md#开发验证)。Android 17 的独立 Termux 环境已验证文件锁、PTY、sharp、DSH 登录和会话创建。小米 17 Pro 上还验证了预览版部署、Shizuku 授权、默认工作区、键盘、截图、界面层级、点击、中文粘贴及模型通过 android_shell 执行 id -u。事件记录中后端为 shizuku，输出 2000，退出码 0，轮次正常完成。
+
+### 小米 17 Pro 的移动网络和恢复验证
+
+- 0.3.1 预览版覆盖安装后重新部署，核对手机上的管理脚本和工作区配置与构建输入一致。原会话保留。
+- 关闭 Wi-Fi 约 7 秒，系统默认网络变为移动网络 NR。在 Wi-Fi 仍关闭时，通过实际插件执行 UID 检查，再让模型调用 android_shell。界面和会话事件均返回 2000，轮次正常结束。重新连接 Wi-Fi 后确认默认网络恢复，Shizuku 进程号保持不变。
+- 熄屏和后台冻结可能独立中断访问。实测冻结后通过「管理 → 打开 DSH」唤起 Termux，网页和命令恢复，原会话保留。长时间无人值守运行、重启后离线启动和不同核心版本间的真实回退仍需单独验证。
+- 在本机核对了 Installer X Revived 的 APK 安装活动。此次实际升级发生在改用 Installer X 的偏好提出之前，后续安装流程见[安装说明](INSTALL.md)。桌面端测试和本地健康检查不能替代这些验收。
 
 ## 以下为 0.1 和 0.2 的历史记录
 
