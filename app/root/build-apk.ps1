@@ -41,7 +41,7 @@ Copy-Item (Join-Path $assetsDir 'termux-boot.apk') (Join-Path $outAssets 'termux
 Copy-Item (Join-Path $assetsDir 'termux-api.apk')  (Join-Path $outAssets 'termux-api.apk') -Force
 
 $scriptsDir = Join-Path $root 'scripts'
-foreach ($s in @('setup-root.sh','start-dsh.sh','boot-dsh.sh','dsh-watchdog.sh','dns-fwd.mjs','patch-dsh.mjs','patch-dsh-link.mjs','patch-dsh-client-modules.mjs','patch-dsh-web-auth.mjs','patch-dsh-flock-android.mjs','patch-dsh-presets.mjs','patch-dsh-attachment-fsync.mjs','upgrade-to-015.sh','verify-turn.mjs','verify-patched-tree.mjs','install-api-key.sh','cordis.patch.yml')) {
+foreach ($s in (Get-Content (Join-Path $scriptsDir 'payload.txt'))) {
   Copy-Item (Join-Path $scriptsDir $s) (Join-Path $outPayload $s) -Force
 }
 $pluginSrc = Join-Path $root 'plugin'
@@ -70,12 +70,12 @@ if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
 # 5. d8 -> classes.dex
 Write-Output '--- d8 ---'
 $classFiles = @(Get-ChildItem $classes -Recurse -Filter *.class | ForEach-Object { $_.FullName })
-& $d8 --lib $plat --output $out @classFiles
+& $d8 --lib $plat --min-api 24 --output $out @classFiles
 if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 
 # 6. aapt2 link (manifest + compiled res + assets)
 Write-Output '--- aapt2 link ---'
-& $aapt2 link -o (Join-Path $out 'base.apk') -I $plat --manifest (Join-Path $PSScriptRoot 'AndroidManifest.xml') --min-sdk-version 24 --target-sdk-version 34 --version-code 15 --version-name 0.2.11 $resZip
+& $aapt2 link -o (Join-Path $out 'base.apk') -I $plat --manifest (Join-Path $PSScriptRoot 'AndroidManifest.xml') --min-sdk-version 24 --target-sdk-version 34 --version-code 16 --version-name 0.3.0 $resZip
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 # 7. add classes.dex + assets into the APK (assets use forward-slash entry names)

@@ -1,152 +1,50 @@
-<div align="center">
-
 # DSH Phone
 
-**把 DeepSeek Harness 装进安卓手机：AI 自己截图、点屏幕、滑页面、开应用、执行命令。**
+在安卓手机的 Termux 里运行 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。应用负责安装、登录本机 Web 界面和维护核心版本。配套插件提供 [28 个安卓工具](plugin/README.md)，包括截图、读取界面、输入文字、启动应用和查看设备状态。模型请求仍需联网，会把请求内容发给配置的模型服务。
 
-装一个 APK → 粘贴 API Key → 点一下，全自动部署。全程跑在手机本地，不依赖电脑常驻。
+[安装与升级](docs/INSTALL.md) · [常见问题](docs/TROUBLESHOOTING.md) · [架构](docs/ARCHITECTURE.md) · [兼容性验证](docs/ANDROID-GATES.md) · [English](README.en.md)
 
-[License](LICENSE) ·
-[Latest Release](https://github.com/railgun0325/dsh-phone/releases/latest) ·
-[安装手册](docs/INSTALL.md) ·
-[排障手册](docs/TROUBLESHOOTING.md) ·
-[English](README.en.md)
+## 选择安装包
 
-<img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
-<img src="https://img.shields.io/github/v/release/railgun0325/dsh-phone?label=Latest%20Release" alt="Latest release">
-<img src="https://img.shields.io/badge/Android-11%2B-green.svg" alt="Android 11+">
-<img src="https://img.shields.io/badge/Android%20Tools-28-4d6bfe.svg" alt="28 android tools">
-<img src="https://img.shields.io/badge/DeepSeek%20Harness-compatible-4d6bfe.svg" alt="DeepSeek Harness compatible">
+本分支为 **v0.3.0 候选构建**。首装基线为 DSH `0.3.0-rc.4`。完整 APK 在小米 17 Pro 上的端到端验收仍待完成。[已发布版本](https://github.com/railgun0325/dsh-phone/releases)与本分支的功能可能不同。
 
-</div>
-
-## 它能做什么
-
-- **双版本一键部署**：Root 版（已 root 手机）与 Shizuku 版（未 root 手机）都是「装 APK → 粘贴 Key → 点部署」，Termux、Node.js、DSH 和安卓控制插件全自动装好。
-- **AI 原生操作安卓**：agent 可以截图、点击、滑动、输入文字、按键、打开应用、读 UI 层级、安装 APK、执行 shell。
-- **硬件感知与控制**：查电量/亮度/音量/传感器，拍照、录音、朗读、播媒体、发通知、震动、定位，高危操作前可在手机弹窗人工确认。
-- **全程本地运行**：DSH 跑在手机里的 Termux + Node.js 上，界面是本机 `3080` 端口的 Web GUI（APK 内置 WebView 壳）。
-- **API Key 只存本机**：安装包不含任何 Key；你粘贴的 Key 只写入手机本机 `~/.dsh-api-key`（chmod 600），不内置、不上传、不进仓库。
-
-## 选版本
-
-| | Root 版 | Shizuku 版 |
+| 安装包 | 使用场景 | 授权方式 |
 |---|---|---|
-| 适合 | 已 root 的手机（Magisk / Kitsune / KernelSU 等） | 未 root 的任何机型 |
-| 前提 | 只有手机本身 | 手机 + 一次无线调试授权（Shizuku，约 30 秒） |
-| 权限边界 | agent 持 root（建议备用机） | adb shell 级，系统天然受限 |
-| 重启后 | Termux:Boot 自动拉起 | Shizuku 自启 + Termux:Boot |
-| 断网自愈 | 内置 DNS 修复 | 无（依赖网络正常） |
+| `dsh-phone-shizuku-preview-*.apk` | 手机已有不同签名的旧版，想保留原应用试用 | 单独授权 Shizuku，单独使用网页和控制端口 |
+| `dsh-phone-shizuku-v*.apk` | 未 Root 的 ARM64 手机，建议 Android 11 及以上 | [Shizuku 无线调试](https://shizuku.rikka.app/guide/setup/)，重启后需再次启动 |
+| `dsh-phone-root-*.apk` | 已 Root 的 ARM64 设备 | 需要可用的 su 与超级用户授权 |
 
-## 快速开始
+预览版和 0.2 版可并排安装。**所有 0.3 版本共用一套 Termux 运行环境和密钥**，请选择一个版本管理服务。预览版保留旧版的开机脚本。请勿卸载 Termux 或清除它的数据。
 
-> 下载：打开 [Latest Release](https://github.com/railgun0325/dsh-phone/releases/latest)，按上面的版本选择下载 `dsh-phone-root-*.apk` 或 `dsh-phone-shizuku-*.apk`。校验和随 Release 附件提供。
+## 开始使用
 
-<details open>
-<summary><b>Root 版（三步）</b></summary>
+1. 安装对应 APK。免 Root 版需先启动 Shizuku，按手机提示完成配对并授权 DSH Phone。已有 Termux 时先打开一次，等命令提示符出现。
+2. 粘贴自己的 DeepSeek API Key，点「一键部署」。若 Termux 已保存密钥，可留空。首次安装需要下载 npm 依赖并编译安卓组件，请保持屏幕亮起并连接网络。
+3. 部署成功后自动进入 DSH。点顶部「管理」可检查更新、更新核心、回退或重新部署。模型调用可能产生费用，部署验证只读取本机接口。
 
-1. 安装 Root 版 APK（允许「未知来源」）。
-2. 打开 App，粘贴 DeepSeek API Key（[platform.deepseek.com](https://platform.deepseek.com) 申请）。
-3. 点 **一键部署** → 允许超级用户授权 → 等待，完成后自动进入界面。
+升级自 0.2 时需执行一次部署。新版把会话和设置放在 `~/.dsh-phone/data`，保留原来的 `~/.dsh`，不会自动导入旧会话。更新核心先试启动新版本，再切换服务。回退仅恢复上一份程序和插件，共用现有数据。应用本身及 Android 兼容代码的更新仍需更换 APK。
 
-部署过程全自动：安装 Termux（bootstrap 内置）→ 配置镜像 → 安装 Node/DSH → 注入插件与 Key → 授予硬件权限 → 启动服务。
+## 权限与隐私
 
-</details>
-
-<details>
-<summary><b>Shizuku 版（四步）</b></summary>
-
-1. 安装 Shizuku 版 APK。
-2. 打开 App → 点部署 → 按引导安装并激活 Shizuku（开发者选项 → 无线调试 → 配对码，仅此一次）。
-3. 回到 App，粘贴 API Key。
-4. 点 **一键部署** → 等待，完成后自动进入界面。
-
-> 重启手机后打开一次 Shizuku 确认自启；DSH 会由 Termux:Boot 自动拉起。
-
-</details>
-
-> 装过 v0.1.0 纯壳的：先卸载旧壳再装（v0.2.0 换用了新签名；Termux/DSH 环境不受影响，新 APK 会自动复用）。
-
-## 怎么用
-
-打开 App（或手机浏览器访问 http://127.0.0.1:3080）直接跟 agent 说话：
-
-| 你想做的 | 可以这样说 |
-|---|---|
-| 看屏幕 | 「截个图看看」 |
-| 打开应用 | 「打开微信，搜索 XX 公众号」 |
-| 点屏幕 | 「点屏幕坐标 (540, 1200)」 |
-| 执行命令 | 「用 android_shell 执行 `pm list packages`」 |
-| 硬件状态 | 「用 android_status 查一下手机状态」 |
-| 媒体与设备控制 | 「拍张照给我看」 / 「把音量调到 8」 |
-
-想用电脑操作：`adb forward tcp:3081 tcp:3080`，浏览器打开 http://127.0.0.1:3081。
-
-## 工具速览
-
-| 分类 | 包含能力 |
-|---|---|
-| 屏幕与输入 | 截图、点击、滑动、输入、按键、唤醒解锁、灭屏 |
-| 应用与系统 | shell、打开应用、前台应用、UI 层级、安装 APK、包名列表 |
-| 状态与传感器 | 电量/亮度/音量/网络状态，传感器列表与采样 |
-| 媒体 | 拍照、录音、TTS 朗读、媒体播放 |
-| 设备控制 | 音量、亮度、wakelock、震动 |
-| 定位与通知 | 定位、系统通知、剪贴板 |
-| 人工确认 | 高风险操作前弹窗确认 |
-
-完整 28 个工具的参数与说明见 [`plugin/README.md`](plugin/README.md)。
-
-## 安全与隐私
-
-- **Root 版 agent 等于握着 root**：请用备用机，勿登录支付、网银等敏感账号；Shizuku 版同样建议备用机。
-- 部署时会自动给 Termux:API 授予相机、麦克风、定位等运行时权限并做电池豁免，授权结果逐项打印在部署日志里；系统隐私指示灯全程可见。
-- 安装包与仓库**不含任何 Key**；Key 只写本机 `~/.dsh-api-key`（chmod 600）。DeepSeek 文本模型看不懂照片、听不了录音，拍照/录音是给用户查看或留给视觉模型使用。
-
-## 更多文档
-
-| 文档 | 内容 |
-|---|---|
-| [Releases](https://github.com/railgun0325/dsh-phone/releases) | 每个版本的新增功能、验证状态、已知问题与升级说明 |
-| [docs/INSTALL.md](docs/INSTALL.md) | 手动安装、插件挂载、API Key 与自启配置 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 执行链、Root/Shizuku 桥、插件与 DNS 修复原理 |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 部署/运行/重启后的常见问题与处理 |
-| [plugin/README.md](plugin/README.md) | 全部 `android_*` 工具清单与权限说明 |
+- Shizuku 提供系统 shell 能力。Root 版还可运行超级用户命令。只加载可信插件，核实可能改动手机或发送信息的工具调用。
+- 相机、麦克风、定位等由用户按需授权给 Termux:API。中文输入可能覆盖系统剪贴板。截图、照片和录音默认保存在 Termux 的 `~/dsh-shots/`。
+- 密钥保存在 Termux 的 `~/.dsh-api-key`。本地网页仍需登录。不要分享启动日志、带令牌的链接或控制令牌。Termux 内能读取这些文件的程序拥有对应权限。
 
 ## 从源码构建
 
-```powershell
-# 依赖：JDK 17、Android SDK（platform-34 + build-tools 34.0.0）、PowerShell、curl
-powershell -File tools/fetch-assets.ps1          # 拉取 Termux/Shizuku 等第三方 APK（自动校验哈希）
-powershell -File app/root/build-apk.ps1          # → app/root/out/dsh-phone-root.apk
-powershell -File app/shizuku/build-apk.ps1       # → app/shizuku/out/dsh-phone-shizuku.apk
+macOS 或 Linux 需准备 JDK 17、Android SDK 34、Build Tools 34.0.0、Python 3、Node.js 24、curl 和 Bash。设置 `JAVA_HOME`、`ANDROID_SDK_ROOT`，在仓库根目录执行以下命令。
+
+```bash
+bash tools/fetch-assets.sh
+bash tools/preflight.sh
+DSH_PREVIEW=1 bash tools/build-apk.sh shizuku
+bash tools/build-apk.sh shizuku
+bash tools/build-apk.sh root
+python3 tools/verify-apk.py out-release/*v0.3.0.apk
 ```
 
-零 Gradle 手工构建链：javac → d8 → aapt2 → zipalign → apksigner。依赖位置通过环境变量 `ANDROID_JDK` / `ANDROID_SDK_ROOT` 或仓库旁的 `jdk17/`、`android-sdk/` 指定。
+产物在 `out-release/`。构建器校验第三方文件的 SHA-256、APK 签名及脚本和插件内容。签名默认使用本地 `apk/debug.keystore`，不存在时创建。可以通过 `ANDROID_KEYSTORE` 指向兼容的历史签名库。妥善保存签名库，避免提交到 Git 或作为 CI 产物上传。Windows 的两个标准版脚本位于 `app/{root,shizuku}/build-apk.ps1`。
 
-> ⚠️ 签名使用仓库本地的 `apk/debug.keystore`（gitignored，务必备份；v0.1.0 就因签名库遗失导致 v0.2.0 无法覆盖安装）。
+## 第三方项目
 
-## 目录结构
-
-```
-app/          双版本 Android 应用（common 共享 UI/图标，root 与 shizuku 各自实现）
-tools/        资源拉取、图标生成、资源编译、发行说明等构建工具
-scripts/      Termux 侧脚本（安装/启动/自启/DNS 修复/兼容补丁）
-plugin/       dsh-android-control 插件（28 个工具 + 移动端 CSS + su/Shizuku 桥双执行器）
-docs/         安装手册 / 架构说明 / 排障手册
-apk/          v0.1.0 历史纯壳工程（保留）
-```
-
-## 第三方组件与许可
-
-| 组件 | 协议 | 用途 |
-|---|---|---|
-| Termux / Termux:Boot / Termux:API | GPL-3.0 | DSH 运行环境（官方原版 APK 随包分发） |
-| Shizuku / shizuku-api | Apache-2.0 | 未 root 手机的 adb 级能力通道 |
-| DeepSeek Harness | MIT | AI agent 本体 |
-
-本项目代码：**MIT**，见 [LICENSE](LICENSE)。感谢 DeepSeek 团队开源的 DSH。
-
-## 致谢
-
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — 让这一切成为可能的 agent 框架
-- Termux / Shizuku 社区 — 安卓生态最可靠的基建
+本仓库代码采用 [MIT](LICENSE)。内置的 [Termux](https://github.com/termux/termux-app)、[Termux:API](https://github.com/termux/termux-api) 和 [Termux:Boot](https://github.com/termux/termux-boot) 使用 GPL-3.0。[Shizuku](https://github.com/RikkaApps/Shizuku) 及其 API 使用 Apache-2.0。DSH 由手机从 npm 安装。具体资源版本和散列值见 [下载脚本](tools/fetch-assets.sh)。

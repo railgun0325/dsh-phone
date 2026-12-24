@@ -1,24 +1,24 @@
 # dsh-android-control
 
-DSH 插件：给 agent 一双操作安卓的「手」，外加手机竖屏布局适配。
+DSH Phone 0.3 的安卓控制和移动布局插件。
 
-## 工具（host 半）
+## 工具
 
-### 屏幕与 UI（13 个，v0.1/v0.2）
+### 屏幕与 UI（13 个）
 
 | 工具 | 说明 |
 |---|---|
-| android_shell | 执行任意 shell 命令：root 手机走 Magisk su；未 root 走 Shizuku 桥（adb shell 级） |
-| android_screenshot | 截图到 /data/local/tmp/dsh-shots（MIUI 链接错误自动 LD_PRELOAD 回退） |
+| android_shell | 通过 Shizuku 或 su 执行系统命令，root=false 时使用 Termux |
+| android_screenshot | 检查 PNG 完整性并保存至 Termux 的 ~/dsh-shots/ |
 | android_tap / android_swipe | 按坐标点击 / 滑动 |
 | android_text / android_keyevent | 输入文本 / 按键事件（home/back/音量…） |
 | android_open_app / android_current_app | 按包名启动应用 / 查前台应用 |
 | android_ui_dump | uiautomator 界面层级 XML（找元素坐标） |
 | android_install_apk / android_list_packages | 装 APK / 列包名 |
-| android_wake_unlock | 点亮并上滑解锁 |
+| android_wake_unlock | 点亮并上滑，安全锁屏仍需本人解锁 |
 | android_clipboard | 系统剪贴板读写（termux-api） |
 
-### 硬件工具（15 个，v0.2.5，统一走 termux-api 通道）
+### 硬件工具（15 个）
 
 | 工具 | 说明 | 输出位置 |
 |---|---|---|
@@ -33,50 +33,17 @@ DSH 插件：给 agent 一双操作安卓的「手」，外加手机竖屏布局
 | android_location | 一次定位（先读缓存 last-known，再 gps→network 单次；Android 14+ 冷定位受 Termux:API 限制，失败返回开关诊断） | - |
 | android_brightness | 亮度读写（写时强制手动亮度模式；root=su / Shizuku=shell 桥） | - |
 | android_wakelock | Termux 应用 TermuxService wakelock 获取 / 释放（长任务基础件） | - |
-| android_screen_off | 按电源键灭屏（仅屏幕亮着时按下，不会误唤醒） | - |
+| android_screen_off | 通过睡眠键灭屏，避免切换电源键误唤醒 | - |
 | android_vibrate | 震动（默认 1s、上限 5s） | - |
 | android_notify | 通知（标题/内容，预留按钮动作——按钮动作是 Termux 内 shell，务必简单安全） | - |
-| android_confirm_dialog | 手机端 confirm 弹窗（高风险操作人工确认护栏） | - |
+| android_confirm_dialog | 显示确认对话框，由调用者检查是否明确同意 | - |
 
-约定：termux-* 一律 `run(cmd, { root: false })`（Termux uid 直达 Termux:API）；settings/input 类走默认 root 通道（su → Shizuku 桥自动回退）。
-模型能力注意：DeepSeek 文本模型听不懂录音、看不见照片，录音/照片是给用户播放或留给视觉模型读的。
+## 通道与权限
 
-## 执行通道（双执行器）
+- 免 Root 版通过 Shizuku 执行系统操作。标准版桥接端口为 36527，预览版为 36528。桥仅监听 127.0.0.1，使用每个应用单独生成的令牌。令牌失效时回管理页重新部署。
+- 系统命令默认使用已选后端。指定 `android_shell` 的 `root=false` 时使用 Termux 本身。Termux:API 的命令同样使用 Termux 的身份。相机、录音、定位、通知需按系统要求单独授权。
+- 中文等非 ASCII 输入会覆盖剪贴板并发送粘贴键。粘贴能否生效取决于前台输入框，请核对实际结果。单次桥接命令上限 64 KiB，标准输出与错误合计上限 16 MiB。
+- 通知按钮可执行 Termux 命令。确认框是可调用的工具，无法强制其他工具在运行前询问。仅在可信环境使用具有系统操作权限的插件。
+- 客户端扩展复用 DSH 移动布局，调整输入区和横屏滚动，处理返回键关闭弹层或面板。网页没有直接调用原生 shell 的 JavaScript 接口。
 
-所有 root=true 的命令先探测 su（/system/bin/su 等候选，跑 id 验证 uid=0）；
-没有 su 时自动切到 Shizuku 桥：HTTP POST 127.0.0.1:36527/exec（headers X-DSH-Token /
-X-DSH-Cmd / X-DSH-Timeout，body 为 stdin，响应 JSON {ok,exitCode,stdout,stderr}）。
-桥由 DSH Phone App（Shizuku 版）的前台服务提供；token 部署时写入 ~/.dsh-bridge-token。
-
-## 硬件工具所需权限
-
-部署脚本会给 **com.termux.api** 授予其声明的 4 个运行时危险权限，并做 Doze 电池豁免；App 部署日志打印逐项结果：
-
-- CAMERA（拍照）
-- RECORD_AUDIO（录音）
-- ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION（定位）
-
-其它权限的实际情况（已按内置 Termux:API 0.53 的 manifest 核实）：
-
-- 通知：Termux:API targetSdk=28，无需 POST_NOTIFICATIONS（系统默认放行）
-- wakelock：走 **com.termux 应用自身的 TermuxService**（`com.termux.service_wake_lock/_unlock`），WAKE_LOCK 随 Termux APK 安装授予；当前 Termux 已不带旧的 termux-wake-lock 脚本
-- 震动：VIBRATE 是 Termux:API 的普通权限，安装时自动授予
-- 音量：termux-volume 实测无需额外授权（Termux:API 0.53 未声明 MODIFY_AUDIO_SETTINGS）
-- 亮度：读走 shell 级 WRITE_SETTINGS（Shizuku 版已查证 shell 持有；Root 版走 su）；写失败自动回退 `termux-brightness`（部署时给 com.termux.api 授 WRITE_SETTINGS appop）
-
-Shizuku 版授权回退链：pm grant → cmd appops set → 仍失败则部署日志提示用户到 Termux:API 应用详情页手动开（一次终身）。
-
-## 移动端布局（client 半）
-
-lib/client.js 是手写的 factory-form 客户端 bundle（无需构建），注入 ≤768px 的响应式 CSS：
-侧边栏收起保留 56px 轨道条、展开变抽屉；详情列右侧抽屉；设置面板顶部横向导航 + 内容全宽。
-
-## 挂载方式
-
-见仓库根 docs/INSTALL.md：放进 DSH 包 node_modules + profile 符号链接 + cordis.patch.yml insert。
-package.json 的 exports 必须保留 ./package.json 条目（loader 依赖）。
-
-## 安全
-
-Root 版全部命令经 Magisk su（agent 在 root 手机上等于 root 权限）；Shizuku 版为 adb shell 级。
-两种都建议只跑在备用机上。
+参见[运行结构](../docs/ARCHITECTURE.md)和[排障手册](../docs/TROUBLESHOOTING.md)。

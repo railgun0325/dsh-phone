@@ -1,13 +1,4 @@
-- id: hmr
-  disabled: true
-- id: bash-sandbox
-  disabled: true
-- id: sandbox
-  disabled: true
-- id: permission
-  disabled: true
+# Keep upstream authorization, native mobile layout and permission presets.
 - insert:
-    - id: bash-local
-      name: '@deepseek-ai/dsh-bash-local'
     - id: android-control
       name: dsh-android-control

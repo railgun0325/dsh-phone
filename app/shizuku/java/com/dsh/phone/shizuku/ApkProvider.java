@@ -16,7 +16,7 @@ import java.io.FileNotFoundException;
  */
 public class ApkProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "com.dsh.phone.shizuku.apk";
+
 
     @Override
     public boolean onCreate() {
@@ -27,7 +27,7 @@ public class ApkProvider extends ContentProvider {
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         if (!"r".equals(mode)) throw new FileNotFoundException("read only");
         String name = uri.getLastPathSegment();
-        if (name == null || name.contains("/") || name.contains("..")) {
+        if (!"shizuku.apk".equals(name)) {
             throw new FileNotFoundException("invalid path");
         }
         File base = getContext().getFilesDir();

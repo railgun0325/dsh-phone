@@ -1,23 +1,5 @@
 #!/usr/bin/env bash
-# preflight.sh — repo-side checks for the failure classes that only ever showed up on
-# the device. Runs in CI before the APKs are built, and locally before a deploy.
-#
-# Every check here exists because the class already cost us a debugging session:
-#
-#   syntax        patch-dsh-client-modules.mjs shipped with a comment swallowing a
-#                 `const` declaration -> SyntaxError at run time, reported on the
-#                 device as "client-modules not present (pre-0.1.5 build?)".
-#   loud targets  patch-dsh-link.mjs printed "skip (missing)" for every target and
-#                 exited 0 -> the one-tap deploy "succeeded" with every gate open.
-#   layout        setup-root.sh hard-coded $DSH_DIR/node_modules/@deepseek-ai/<pkg>,
-#                 which does not exist when the install is a symlink into a
-#                 hand-built tree -> deploy aborted with ENOENT mid-way.
-#   versioning    versionCode/Name drift between build-apk.sh, the workflow and the
-#                 PowerShell builder ships an APK that cannot update in place.
-#   payload       a patcher missing from the payload is a gate that never closes on a
-#                 fresh install (v0.2.6 shipped without the flock patch).
-#
-# Usage: bash tools/preflight.sh          (exit 0 = ok)
+# Offline checks for both Android variants. Requires Node 24 and JDK 17.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -25,7 +7,7 @@ fail=0
 note() { printf '%s %s\n' "$1" "$2"; }
 
 # --- 1. every shipped script parses -----------------------------------------
-for f in scripts/*.mjs tools/*.mjs tools/phone-probes/*.mjs; do
+for f in scripts/*.mjs tools/*.mjs tools/phone-probes/*.mjs plugin/*.js plugin/lib/*.js tests/*.mjs; do
   [ -f "$f" ] || continue
   node --check "$f" >/dev/null 2>&1 || { note FAIL "syntax: $f"; fail=1; }
 done
@@ -65,27 +47,25 @@ grep -q "VERSION_NAME: '$v_name'" .github/workflows/android.yml \
   || { note FAIL "version: workflow VERSION_NAME != $v_name"; fail=1; }
 grep -q "VERSION_CODE: '$v_code'" .github/workflows/android.yml \
   || { note FAIL "version: workflow VERSION_CODE != $v_code"; fail=1; }
-grep -q -- "--version-name $v_name" app/root/build-apk.ps1 \
-  || { note FAIL "version: app/root/build-apk.ps1 != $v_name"; fail=1; }
-[ "$fail" = 0 ] && note ok "version $v_name/$v_code consistent in build-apk.sh, workflow, ps1"
+for build in app/root/build-apk.ps1 app/shizuku/build-apk.ps1; do
+  grep -q -- "--version-code $v_code --version-name $v_name" "$build" \
+    || { note FAIL "version: $build != $v_name/$v_code"; fail=1; }
+done
+[ "$fail" = 0 ] && note ok "version $v_name/$v_code consistent in both APKs and CI"
 
-# --- 5. every payload entry exists, and the gate verifier ships -------------
-payload=$(node tools/preflight-facts.mjs payload)
-[ -n "$payload" ] || { note FAIL "payload: could not read PAYLOAD lists from tools/build-apk.sh"; fail=1; }
+# The manifest is shared by all builders. Android transfers the whole payload.
+payload=$(node tools/preflight-facts.mjs payload) || fail=1
 for f in $payload; do
-  [ -f "scripts/$f" ] || { note FAIL "payload: scripts/$f is listed but missing"; fail=1; }
+  [ -s "scripts/$f" ] || { note FAIL "payload: scripts/$f is listed but missing"; fail=1; }
 done
-for f in $payload; do
-  case "$f" in
-    setup-*.sh)
-      grep -q 'verify-patched-tree.mjs' "scripts/$f" \
-        || { note FAIL "payload: scripts/$f never runs verify-patched-tree.mjs"; fail=1; }
-      ;;
-  esac
+for build in tools/build-apk.sh app/root/build-apk.ps1 app/shizuku/build-apk.ps1; do
+  grep -q 'payload.txt' "$build" || { note FAIL "$build ignores payload.txt"; fail=1; }
 done
-echo "$payload" | grep -q 'verify-patched-tree.mjs' \
-  || { note FAIL "payload: verify-patched-tree.mjs is not shipped (no post-deploy gate check)"; fail=1; }
-[ "$fail" = 0 ] && note ok "payload complete ($(echo "$payload" | wc -l | tr -d ' ') files)"
+for f in phone.sh manager.mjs android-runtime.mjs host-api.mjs verify-turn.mjs cordis.patch.yml; do
+  echo "$payload" | grep -Fxq "$f" || { note FAIL "missing payload $f"; fail=1; }
+done
+[ "$fail" = 0 ] && note ok "payload complete"
+node --test tests/*.mjs || fail=1
 
 # --- 1b. commit subject hygiene ---------------------------------------------
 # GitHub prints each file's newest commit subject next to the filename, so an

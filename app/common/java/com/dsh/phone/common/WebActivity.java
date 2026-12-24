@@ -1,259 +1,371 @@
 package com.dsh.phone.common;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
+import android.view.Gravity;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
 
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
-/**
- * Full-screen shell for the on-device DSH web UI at http://127.0.0.1:3080.
- *
- * <p>Loading that URL is not a single-shot operation. dsh web needs 20-30s to bind
- * 3080 (node boot + plugin tree), the wizard restarts it on resume, and MIUI happily
- * kills it in the background — so a plain {@code loadUrl} + "show something dead on
- * error" parks the user on a blank page that never comes back (the "DSH 还没起来"
- * white screen reported on 2026-09-14). This activity therefore:
- *
- * <ol>
- *   <li>retries a failed <em>main frame</em> load a few times with backoff;</li>
- *   <li>then shows a placeholder and watches the port from Java, reloading the real
- *       UI the moment 3080 accepts a connection again;</li>
- *   <li>reloads when the shell is entered again (launcher tap -&gt; MainActivity -&gt;
- *       openShell), so a resumed instance never keeps showing an old page.</li>
- * </ol>
- */
+import static com.dsh.phone.common.Ui.dp;
+
+/** Local web client. The launcher keeps both the launch token and the service
+ * controls out of page scripts. WebView only receives the signed browser cookie. */
 public class WebActivity extends Activity {
-    private static final String DSH_URL = "http://127.0.0.1:3080/";
-    private static final int HOST_PORT = 3080;
-    /** Fast in-WebView retries before falling back to the port probe. */
-    private static final int RETRY_LIMIT = 4;
-    private static final long PROBE_INTERVAL_MS = 2000;
+    private String authority, homeUrl;
     private static final int REQ_FILE_CHOOSER = 4701;
-
-    private WebView web;
-    private int retries = 0;
-    private volatile boolean destroyed = false;
-    private Thread probeThread;
-    /** Live <input type=file> callback; the picker result arrives asynchronously. */
-    private ValueCallback<Uri[]> filePathCallback;
-
+    private static final int MAX_RETRIES = 6;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable reload = new Runnable() {
-        @Override
-        public void run() {
-            if (!destroyed) web.loadUrl(DSH_URL);
-        }
-    };
+    private WebView web;
+    private LinearLayout notice;
+    private TextView message;
+    private ProgressBar spinner;
+    private int attempt, retries;
+    private boolean loading, rendererGone;
+    private ValueCallback<Uri[]> fileCallback;
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        WebView.setWebContentsDebuggingEnabled(true);
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        authority = getPackageName().endsWith(".preview") ? "127.0.0.1:3081" : "127.0.0.1:3080";
+        homeUrl = "http://" + authority + "/";
+        LinearLayout root = Ui.vbox(this, 0);
+        LinearLayout bar = Ui.row(this);
+        bar.setBackgroundColor(Ui.surface(this));
+        bar.setPadding(dp(this, 16), 0, dp(this, 6), 0);
+        bar.addView(Ui.text(this, "DSH Phone", 16, true), Ui.weight());
+        Button reload = Ui.button(this, "刷新", false);
+        Button manage = Ui.button(this, "管理", false);
+        for (Button b : new Button[]{reload, manage}) {
+            b.setBackgroundResource(android.R.drawable.list_selector_background);
+            b.setMinWidth(dp(this, 58));
+            bar.addView(b);
+        }
+        reload.setOnClickListener(v -> restart());
+        manage.setOnClickListener(v -> finish());
+        root.addView(bar);
+
+        FrameLayout frame = new FrameLayout(this);
+        root.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
+        // Preserve space for the editor when the keyboard consumes most of
+        // a small screen. The controls come back when the keyboard closes.
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int available = b - t - v.getPaddingTop() - v.getPaddingBottom();
+            bar.setVisibility(available < dp(this, 300) && notice.getVisibility() != View.VISIBLE
+                ? View.GONE : View.VISIBLE);
+        });
+
+        WebView.setWebContentsDebuggingEnabled(
+            (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         web = new WebView(this);
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
-        s.setUseWideViewPort(true);
-        s.setLoadWithOverviewMode(true);
-        s.setSupportZoom(false);
-        s.setAllowFileAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        web.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                if (url != null && url.startsWith(DSH_URL)) retries = 0;
-            }
+        web.setBackgroundColor(Ui.surface(this));
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        web.setWebViewClient(new LocalClient());
+        web.setWebChromeClient(new AttachmentPicker());
+        frame.addView(web);
 
-            // Deprecated overload, but it is the one that still reports a failed
-            // *main frame* across every API level we ship; the WebResourceRequest
-            // overload below fires for subresources as well, so it is filtered.
-            @Override
-            @SuppressWarnings("deprecation")
-            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-                if (failingUrl == null || failingUrl.startsWith(DSH_URL)) onShellUnreachable();
-            }
-
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request != null && request.isForMainFrame()) onShellUnreachable();
-            }
-        });
-        web.setWebChromeClient(new WebChromeClient() {
-            /**
-             * The DSH composer's "添加附件" button clicks a hidden
-             * {@code <input type="file">}. A WebView only surfaces that as a chooser
-             * when the host answers here — with a bare WebChromeClient the click is a
-             * silent no-op, which is exactly what the phone showed.
-             */
-            @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
-                filePathCallback = callback;
-                Intent intent = null;
-                try {
-                    intent = params.createIntent();
-                } catch (Exception ignored) {
-                    intent = null;
-                }
-                if (intent == null) {
-                    intent = new Intent(Intent.ACTION_GET_CONTENT);
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.setType("*/*");
-                }
-                // Files reach the WebView as content:// URIs, so it only needs read
-                // access to the one the user picked; no storage permission involved.
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                try {
-                    startActivityForResult(intent, REQ_FILE_CHOOSER);
-                    return true;
-                } catch (ActivityNotFoundException e) {
-                    filePathCallback = null;
-                    return false;
-                }
-            }
-        });
-        web.loadUrl(DSH_URL);
-        setContentView(web);
-
-        // Android 13+: predictive back replaces onBackPressed.
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        notice = Ui.vbox(this, 24);
+        notice.setGravity(Gravity.CENTER);
+        notice.setBackgroundColor(Ui.background(this));
+        notice.setClickable(true);
+        spinner = new ProgressBar(this);
+        notice.addView(spinner, dp(this, 32), dp(this, 32));
+        message = Ui.text(this, "", 15, false);
+        message.setGravity(Gravity.CENTER);
+        message.setPadding(0, dp(this, 16), 0, 0);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        notice.addView(message);
+        frame.addView(notice);
+        Ui.mount(this, root);
+        if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                new android.window.OnBackInvokedCallback() {
-                    @Override
-                    public void onBackInvoked() {
-                        moveTaskToBack(true);
-                    }
-                });
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
+        restart();
     }
 
-    /** 3080 refused the load: back off a few times, then poll the port from Java. */
-    private void onShellUnreachable() {
-        handler.removeCallbacks(reload);
-        if (retries < RETRY_LIMIT) {
-            retries++;
-            long delay = Math.min(1000L << Math.min(retries, 2), 4000L);   // 2s, 4s, 4s, 4s
-            handler.postDelayed(reload, delay);
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        restart();
+    }
+
+    private void restart() {
+        if (rendererGone) {
+            recreate();
             return;
         }
-        showWaitingPage();
-        startPortProbe();
+        loading = false;
+        web.stopLoading();
+        handler.removeCallbacksAndMessages(null);
+        retries = 0;
+        connect();
     }
 
-    /**
-     * Placeholder that needs no navigation tricks: the real UI is loaded by
-     * {@link #startPortProbe()} as soon as the server is actually listening.
-     */
-    private void showWaitingPage() {
-        if (destroyed) return;
-        web.loadData("<html><body style='font-family:sans-serif;padding:2em;color:#333'>"
-            + "<h3>DSH 正在启动…</h3>"
-            + "<p>正在等待 <code>http://127.0.0.1:3080</code> 就绪，就绪后本页会自动进入界面。"
-            + "若长时间停在这里，回到部署页查看日志（Termux 内 <code>~/dsh-web.log</code>）。</p>"
-            + "</body></html>", "text/html", "UTF-8");
+    private void show(String text, boolean waiting) {
+        notice.setVisibility(View.VISIBLE);
+        message.setText(text);
+        spinner.setVisibility(waiting ? View.VISIBLE : View.GONE);
     }
 
-    private void startPortProbe() {
-        if (probeThread != null && probeThread.isAlive()) return;
-        probeThread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                while (!destroyed) {
-                    try {
-                        Thread.sleep(PROBE_INTERVAL_MS);
-                    } catch (InterruptedException e) {
+    private void connect() {
+        int current = ++attempt;
+        String token = getSharedPreferences("dsh-phone", MODE_PRIVATE).getString("web-token", "");
+        if (token.isEmpty()) {
+            show("尚未取得本机登录令牌，请回到「管理」重新打开 DSH。", false);
+            return;
+        }
+        show("正在连接本机 DSH…", true);
+        String cookie = CookieManager.getInstance().getCookie(homeUrl);
+        String userAgent = web.getSettings().getUserAgentString();
+        new Thread(() -> {
+            try {
+                String signed = exchange(token, cookie, userAgent);
+                handler.post(() -> {
+                    if (current != attempt) return;
+                    if (signed == null) {
+                        show("本机登录已失效，请回到「管理」重新打开 DSH。", false);
                         return;
                     }
-                    if (portOpen()) {
-                        handler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (destroyed) return;
-                                retries = 0;
-                                web.loadUrl(DSH_URL);
-                            }
-                        });
-                        return;
-                    }
+                    CookieManager.getInstance().setCookie(homeUrl, signed, ok -> {
+                        if (current != attempt) return;
+                        if (!ok) {
+                            show("无法保存登录状态，请检查系统 WebView 并重试。", false);
+                            return;
+                        }
+                        loading = true;
+                        web.loadUrl(homeUrl);
+                    });
+                });
+            } catch (IOException ignored) {
+                // Never display exceptions containing the launch URL.
+                handler.post(() -> { if (current == attempt) retry(); });
+            }
+        }, "dsh-web-login").start();
+    }
+
+    /** Match the upstream exchange. An unrecognized response or redirect must not
+     * receive the token a second time, even if a proxy is configured on Android. */
+    private String exchange(String token, String cookie, String userAgent) throws IOException {
+        URL url = new URL(homeUrl + "?token=" + Uri.encode(token));
+        HttpURLConnection c = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
+        try {
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(8000);
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
+            c.setRequestProperty("User-Agent", userAgent);
+            if (cookie != null) c.setRequestProperty("Cookie", cookie);
+            int code = c.getResponseCode();
+            if (code >= 500) throw new IOException();
+            if (code != 303) return null;
+            for (Map.Entry<String, List<String>> header : c.getHeaderFields().entrySet()) {
+                if (!"Set-Cookie".equalsIgnoreCase(header.getKey())) continue;
+                for (String line : header.getValue()) {
+                    if (line.startsWith("dsh-auth-") && !line.contains("=;")) return line;
                 }
             }
-        }, "dsh-port-probe");
-        probeThread.setDaemon(true);
-        probeThread.start();
-    }
-
-    private static boolean portOpen() {
-        Socket socket = new Socket();
-        try {
-            socket.connect(new InetSocketAddress("127.0.0.1", HOST_PORT), 1000);
-            return true;
-        } catch (Exception e) {
-            return false;
+            return null;
         } finally {
-            try { socket.close(); } catch (Exception ignored) {}
+            c.disconnect();
         }
     }
 
-    /**
-     * Entering the shell again must show live state: MainActivity probes 3080 and
-     * then calls openShell(), which lands here as a new intent on the existing
-     * instance rather than a fresh onCreate.
-     */
-    @Override
-    protected void onNewIntent(android.content.Intent intent) {
-        super.onNewIntent(intent);
-        retries = 0;
-        handler.removeCallbacks(reload);
-        web.loadUrl(DSH_URL);
-    }
-
-    /**
-     * Deliver the system picker's result to the waiting {@code <input type="file">}.
-     * A cancelled picker must still answer (with null), otherwise the page's input
-     * stays armed forever and every later tap is swallowed.
-     */
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQ_FILE_CHOOSER) {
-            if (filePathCallback != null) {
-                filePathCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
-                filePathCallback = null;
-            }
+    private void retry() {
+        loading = false;
+        ++attempt;
+        if (++retries > MAX_RETRIES) {
+            show("本机服务未响应，请点「管理」重新启动，或查看运行记录。", false);
             return;
         }
-        super.onActivityResult(requestCode, resultCode, data);
+        show("正在等待本机服务 · " + retries + " / " + MAX_RETRIES, true);
+        handler.postDelayed(this::connect, Math.min(8000, 1000 << retries));
+    }
+
+    private boolean local(Uri uri) {
+        return uri != null && "http".equals(uri.getScheme()) && authority.equals(uri.getEncodedAuthority());
+    }
+
+    private final class LocalClient extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            if (!request.isForMainFrame() || local(uri)) return false;
+            if (request.hasGesture() && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                    && uri.getHost() != null && uri.getUserInfo() == null) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+                } catch (RuntimeException ignored) {
+                    Toast.makeText(WebActivity.this, "无法打开链接", Toast.LENGTH_SHORT).show();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            // shouldOverrideUrlLoading does not cover POST navigations.
+            if (request.isForMainFrame() && !local(request.getUrl())) {
+                return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+            }
+            return null;
+        }
+
+        @Override
+        public void onPageCommitVisible(WebView view, String url) {
+            if (!loading || !local(Uri.parse(url))) return;
+            loading = false;
+            retries = 0;
+            view.clearHistory();
+            notice.setVisibility(View.GONE);
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (request.isForMainFrame() && local(request.getUrl())) retry();
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+            if (!request.isForMainFrame()) return;
+            if (response.getStatusCode() >= 500) retry();
+            else {
+                loading = false;
+                show("本机页面返回 HTTP " + response.getStatusCode() + "，请回到「管理」重新打开。", false);
+            }
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            rendererGone = true;
+            ++attempt;
+            handler.removeCallbacksAndMessages(null);
+            releaseWebView();
+            show("系统已关闭网页进程，请点「刷新」重新打开。", false);
+            return true;
+        }
+    }
+
+    private final class AttachmentPicker extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (fileCallback != null || view.getUrl() == null || !local(Uri.parse(view.getUrl()))) return false;
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            String[] types = params.getAcceptTypes();
+            if (types != null && types.length == 1 && types[0].matches("[\\w.+-]+/[\\w.+*-]+")) {
+                picker.setType(types[0]);
+            }
+            try {
+                startActivityForResult(picker, REQ_FILE_CHOOSER);
+                fileCallback = callback;
+                return true;
+            } catch (RuntimeException ignored) {
+                Toast.makeText(WebActivity.this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        if (code != REQ_FILE_CHOOSER) {
+            super.onActivityResult(code, result, data);
+            return;
+        }
+        if (fileCallback == null) return;
+        ArrayList<Uri> files = new ArrayList<>();
+        if (result == RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            for (int i = 0; i < (clip == null ? 1 : clip.getItemCount()); i++) {
+                Uri uri = clip == null ? data.getData() : clip.getItemAt(i).getUri();
+                if (uri != null && "content".equals(uri.getScheme())
+                        && checkUriPermission(uri, Process.myPid(), Process.myUid(),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+                    files.add(uri);
+                }
+            }
+        }
+        fileCallback.onReceiveValue(files.isEmpty() ? null : files.toArray(new Uri[0]));
+        fileCallback = null;
+    }
+
+    private void back() {
+        if (web == null || notice.getVisibility() == View.VISIBLE) {
+            finish();
+            return;
+        }
+        // No JavaScript interface: the mobile client may consume back to close
+        // its foreground menu, drawer or panel, but cannot call native methods.
+        web.evaluateJavascript("window.dispatchEvent(new Event('dsh-phone:back',{cancelable:true}))", value -> {
+            if (web == null || "false".equals(value)) return;
+            if (web.canGoBack()) web.goBack();
+            else moveTaskToBack(true);
+        });
+    }
+
+    @Override public void onBackPressed() { back(); }
+
+    private void releaseWebView() {
+        if (fileCallback != null) {
+            fileCallback.onReceiveValue(null);
+            fileCallback = null;
+        }
+        if (web != null) {
+            ((FrameLayout) web.getParent()).removeView(web);
+            web.destroy();
+            web = null;
+        }
     }
 
     @Override
     protected void onDestroy() {
-        destroyed = true;
-        handler.removeCallbacks(reload);
-        if (filePathCallback != null) {
-            filePathCallback.onReceiveValue(null);
-            filePathCallback = null;
-        }
+        ++attempt;
+        handler.removeCallbacksAndMessages(null);
+        releaseWebView();
         super.onDestroy();
-    }
-
-    // Back / swipe-back goes home instead of falling back to the deploy
-    // wizard; the shell stays in the task and next launch resumes it.
-    @Override
-    public void onBackPressed() {
-        moveTaskToBack(true);
     }
 }

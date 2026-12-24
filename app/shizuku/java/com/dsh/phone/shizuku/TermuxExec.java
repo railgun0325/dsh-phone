@@ -1,5 +1,6 @@
 package com.dsh.phone.shizuku;
 
+import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
@@ -7,15 +8,19 @@ import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * RUN_COMMAND intent executor (termux-app v0.118.3).
  *
- * Result comes back through a PendingIntent broadcast; the receiver
- * ({@link TermuxResultReceiver}) writes the result bundle here. Commands are
- * issued strictly sequentially during deployment, so a single slot suffices.
+ * Termux supplies the result when sending a one-shot PendingIntent. Each call
+ * has its own identity so late broadcasts cannot complete a later deployment.
  */
 public final class TermuxExec {
 
@@ -51,26 +56,25 @@ public final class TermuxExec {
         Result(boolean d, int c, int e, String o, String er, String m) {
             delivered = d; exitCode = c; errCode = e; stdout = o; stderr = er; errmsg = m;
         }
-        public boolean ok() { return delivered && exitCode == 0; }
+        public boolean ok() { return delivered && errCode == Activity.RESULT_OK && exitCode == 0; }
     }
 
-    private static final Object LOCK = new Object();
-    private static CountDownLatch latch;
-    private static Bundle pendingResult;
+    private static final AtomicInteger NEXT_ID = new AtomicInteger(ThreadLocalRandom.current().nextInt());
+    private static final ConcurrentHashMap<String, CompletableFuture<Bundle>> PENDING = new ConcurrentHashMap<>();
 
-    static void deliver(Bundle resultBundle) {
-        synchronized (LOCK) {
-            pendingResult = resultBundle;
-            if (latch != null) latch.countDown();
-        }
+    static void deliver(String action, Bundle resultBundle) {
+        if (action == null) return;
+        CompletableFuture<Bundle> target = PENDING.remove(action);
+        if (target != null) target.complete(resultBundle);
     }
 
     public static Result exec(Context ctx, String commandPath, String[] args, String stdin,
                               String workdir, boolean background, int timeoutMs) {
-        synchronized (LOCK) {
-            latch = new CountDownLatch(1);
-            pendingResult = null;
-        }
+        int id = NEXT_ID.incrementAndGet();
+        String action = ctx.getPackageName() + ".TERMUX_RESULT." + id;
+        CompletableFuture<Bundle> result = new CompletableFuture<>();
+        PENDING.put(action, result);
+        PendingIntent pi = null;
         try {
             Intent i = new Intent(ACTION_RUN_COMMAND);
             i.setComponent(new ComponentName("com.termux", RUN_COMMAND_SERVICE));
@@ -80,43 +84,41 @@ public final class TermuxExec {
             if (workdir != null) i.putExtra(EXTRA_WORKDIR, workdir);
             i.putExtra(EXTRA_BACKGROUND, background);
 
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-            PendingIntent pi = PendingIntent.getBroadcast(ctx, 0,
-                    new Intent(ctx, TermuxResultReceiver.class), flags);
+            // FLAG_IMMUTABLE discards the result extras supplied by Termux.
+            int flags = PendingIntent.FLAG_ONE_SHOT;
+            if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+            pi = PendingIntent.getBroadcast(ctx, id,
+                    new Intent(ctx, TermuxResultReceiver.class).setAction(action), flags);
             i.putExtra(EXTRA_PENDING_INTENT, pi);
 
-            try {
-                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
-                else ctx.startService(i);
-            } catch (Exception e) {
-                return new Result(false, -1, -1, "", "", "startService failed: " + e);
+            ComponentName started = Build.VERSION.SDK_INT >= 26 ? ctx.startForegroundService(i) : ctx.startService(i);
+            if (started == null) {
+                return new Result(false, -1, -1, "", "", "Termux RUN_COMMAND 服务未安装或不可用");
             }
 
-            boolean got;
-            try {
-                got = latch.await(timeoutMs, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                return new Result(false, -1, -1, "", "", "interrupted");
-            }
-            if (!got) {
-                return new Result(false, -1, -1, "", "", "[timeout after " + timeoutMs + "ms]");
-            }
-
-            Bundle b;
-            synchronized (LOCK) { b = pendingResult; }
+            Bundle b = result.get(timeoutMs, TimeUnit.MILLISECONDS);
             if (b == null) {
-                return new Result(false, -1, -1, "", "", "no result bundle");
+                return new Result(false, -1, -1, "", "", "Termux 未返回命令结果");
             }
             String out = b.getString(RESULT_STDOUT);
             String err = b.getString(RESULT_STDERR);
             int exit = b.getInt(RESULT_EXIT_CODE, -1);
-            int errCode = b.getInt(RESULT_ERR, -1);
+            int errCode = b.getInt(RESULT_ERR, Activity.RESULT_OK);
             String errmsg = b.getString(RESULT_ERRMSG);
             return new Result(true, exit, errCode,
                     out == null ? "" : out, err == null ? "" : err, errmsg);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Result(false, -1, -1, "", "", "Termux 命令等待已取消");
+        } catch (TimeoutException e) {
+            return new Result(false, -1, -1, "", "", "Termux 未在 " + timeoutMs + "ms 内回传结果，命令可能仍在运行");
+        } catch (SecurityException e) {
+            return new Result(false, -1, -1, "", "", "请授予在 Termux 中运行命令的权限，并开启 allow-external-apps");
+        } catch (ExecutionException | RuntimeException e) {
+            return new Result(false, -1, -1, "", "", "Termux RUN_COMMAND 失败 (" + e.getClass().getSimpleName() + ")");
         } finally {
-            synchronized (LOCK) { latch = null; }
+            PENDING.remove(action);
+            if (pi != null) pi.cancel();
         }
     }
 

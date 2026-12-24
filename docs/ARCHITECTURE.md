@@ -1,94 +1,45 @@
-# 架构说明（v0.2.5）
+# DSH Phone 0.3 运行结构
 
-## 总览
+## 一次启动
 
+1. `WizardActivity` 管理部署、版本维护和状态。两个版本通过 `PhoneActivity` 共用文件传输和维护流程。资源由 `scripts/payload.txt` 及四个插件文件组成。安装脚本按字节数读取标准输入，避免远端管道没有及时关闭。
+2. Shizuku 版先确认 Binder、授权和实际执行身份。在可调试的 Termux 上用 `run-as`，否则通过官方 RUN_COMMAND 和一次性结果回调运行。Root 版用 su 安装依赖，再切到 Termux 的 UID。两版的 DSH 服务均在 Termux 身份下运行。
+3. `phone.sh` 设置 Termux 环境并按需补齐系统依赖。`flock` 串行化核心维护。密钥和桥令牌经标准输入交给 `manager.mjs`，不作为命令参数。
+4. DSH Web 仅监听回环地址。标准版的 Web 和 Shizuku 端口为 3080 和 36527，预览版为 3081 和 36528。应用使用启动令牌向本机服务换取签名 Cookie，并在 WebView 中打开干净的首页 URL。网页沿用上游响应式布局，客户端插件调整输入区和返回操作。
+5. DSH 使用 `cordis.patch.yml` 加载 `dsh-android-control`，保留上游登录及权限策略。安卓系统操作交给 Shizuku 或 su。Termux 命令与 Termux:API 使用应用身份。控制端只接受带令牌的 POST，支持 UTF-8 正文和旧的短 ASCII 命令头。
+
+## 版本和数据
+
+| Termux 路径 | 内容 |
+|---|---|
+| `~/.dsh-api-key` | 密钥，更新时默认沿用，成功切换后才保存新值 |
+| `~/.dsh-phone/cores/<版本>` | 按确切版本隔离的 npm 安装和安卓原生组件 |
+| `~/.dsh-phone/releases/<标识>` | 启动器、插件、后端、桥令牌和指向核心依赖的链接 |
+| `~/.dsh-phone/current`、`previous` | 当前和上一次可用的部署 |
+| `~/.dsh-phone/data` | 0.3 各版本共用的 DSH_HOME，旧版的 `~/.dsh` 保留 |
+| `~/.dsh-phone/web.log`、`pid` | 私有启动日志和受管服务进程号，日志内含登录令牌 |
+| `~/dsh-shots` | 截图、拍照与录音 |
+
+## 更新过程
+
+首次部署选择 `scripts/manager.mjs` 中的 `initialVersion`。检查或更新时解析 npm 的 latest，使用确定版本号安装。上游依赖禁用自动安装脚本，Android 适配由 `android-runtime.mjs` 限定在候选目录内。
+
+- 检查 Node 引擎要求。针对 Android 缺失的预编译组件，用上游源码构建文件锁和 node-pty，加载匹配版本的 sharp WASM。测试独占锁竞争及 PNG 编码。
+- 对会话与附件发布使用排他复制并同步文件，限定附件目录同步范围。此方式保留已有文件，但不具备硬链接的原子可见性。补丁定位不唯一时停止更新。
+- 候选服务用空密钥、临时配置和随机端口启动。校验登录响应、签名 Cookie、会话列表以及插件是否处于 active 状态。免 Root 部署还会通过实际桥接请求核对 UID。
+- 试启动通过后，仅停止 PID 和命令行都匹配的受管进程。正式启动失败时尝试恢复原服务和插件。成功后切换链接并保留上一份程序。手动回退复用相同的检测路径，不回滚会话数据、Termux 系统包或 APK。
+
+## 开发验证
+
+`bash tools/preflight.sh` 离线执行脚本、构建一致性和回归检查。未配置真实 DSH 依赖时，会跳过需要 SDK 的测试。运行完整测试可在临时目录安装固定版本，避免更改本机正在使用的 DSH。
+
+```bash
+set -e
+prefix=$(mktemp -d)
+trap 'rm -rf "$prefix"' EXIT
+version=$(node --input-type=module -e "import {initialVersion} from './scripts/manager.mjs'; console.log(initialVersion)")
+npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund --save-exact "@deepseek-ai/dsh@$version"
+DSH_MODULES="$prefix/node_modules" DSH_TOOLS_DIR="$prefix/node_modules/@deepseek-ai/dsh-tools" bash tools/preflight.sh
 ```
-┌──────────────────────────── 安装阶段 ────────────────────────────┐
-│  DSH Phone APK（部署向导 WizardActivity）                         │
-│   Root 版：su 编排（ShRoot.exec / execAs）                        │
-│   Shizuku 版：Shizuku.newProcess（pm install / monkey / 桥）      │
-│        ↓ 全自动：装 Termux → bootstrap → 装 Node/DSH → 插件/Key  │
-│        ↓ setup 末尾：给 com.termux.api 授硬件权限 + Doze 豁免     │
-│          Root：su pm grant / dumpsys whitelist                    │
-│          Shizuku：经桥 pm grant → cmd appops → 日志提示手动开     │
-└──────────────────────────────────────────────────────────────────┘
 
-┌──────────────────────────── 运行阶段 ────────────────────────────┐
-│  WebView ── http://127.0.0.1:3080                                │
-│     DSH web（Termux + Node.js，web profile）                      │
-│       ├── dsh-android-control 插件（28 个 android_* 工具）        │
-│       │     ├─ 屏幕/UI 13 个：执行器抽象 run()                    │
-│       │     │    su 可用 → execFile('su','-c',cmd)  (root)        │
-│       │     │    su 缺失 → HTTP 桥 127.0.0.1:36527/exec (Shizuku) │
-│       │     └─ 硬件 15 个：termux-* 统一走 root:false（Termux uid │
-│       │          → Termux:API），settings/input 类走 root 通道    │
-│       │     └─ 截图落 /data/local/tmp/dsh-shots；拍照/录音落      │
-│       │          ~/dsh-shots/（755/644，Termux 可读）             │
-│       ├── bash-local（纯子进程 shell，无 PTY）                    │
-│       └── 移动端 CSS（plugin/lib/client.js）                      │
-└──────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────── 能力通道 ────────────────────────────┐
-│  Root 版：Magisk su ── input/screencap/am/pm/uiautomator/...     │
-│  Shizuku 版：DSH Phone App 前台服务（主进程）                     │
-│     ├── HttpServer 127.0.0.1:36527（X-DSH-Token 校验）           │
-│     └── Shizuku.newProcess(['sh','-c',cmd]) = adb shell 级       │
-└──────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────── 开机自启 ────────────────────────────┐
-│  Termux:Boot → ~/.termux/boot/boot-dsh.sh                        │
-│    Root 版：dns-fwd.mjs(DoH) + iptables DNAT 53 → start-dsh.sh   │
-│    Shizuku 版：start-dsh.sh；桥随 App BOOT_COMPLETED Receiver 起  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-## 关键机制
-
-### 1. 插件挂载（免 pnpm）
-DSH 的 loader 从 profile 目录解析插件包名，客户端 bundle 走 /plugins/<id>/client.js。
-做法：插件放 DSH 包 node_modules 内 + profile node_modules 符号链接 + cordis.patch.yml insert。
-package.json 的 exports 必须含 ./package.json（否则 loader 扫描不到 dsh.client 声明）。
-
-### 2. 安卓上执行命令的两条腿
-- **host 工具链**：插件 android_shell 直接 execFile su；无 su 时自动切换 Shizuku 桥（见下）
-- **DSH 自身 shell 服务**：web profile 用 bash-local（子进程 spawn，无 PTY），保证会话创建不被 bash 工具卡死
-
-### 2.1 硬件工具通道（v0.2.5，方案 A）
-- termux-* 命令（battery/sensor/camera/mic/tts/media/volume/location/vibrate/notify/dialog）
-  一律 `run(cmd, { root: false })`：插件进程即 com.termux uid，直接调 Termux:API，root 不参与。
-- wakelock 是例外：当前 Termux 已不带 termux-wake-lock 脚本，改走 com.termux 应用自身的
-  TermuxService（`am startservice -a com.termux.service_wake_lock/_unlock`）。
-- brightness/screen_off 等 settings/input 类走默认 root 通道：root 版 su 直通；Shizuku 版桥回退（adb shell 级）。
-- 权限对象：com.termux.api 声明并需授予的运行时权限只有 CAMERA / RECORD_AUDIO /
-  ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION；通知因 targetSdk=28 无需 POST_NOTIFICATIONS；
-  VIBRATE 随安装授予；Doze 电池豁免防止 MIUI 冻结 Termux:API。
-- 模型边界：DeepSeek 文本模型看不懂照片、听不懂录音；拍照/录音用于给用户看/播，视觉闭环留待可选 vision 模型。
-
-### 3. Shizuku 桥（未 root 手机）
-- 协议：POST /exec，headers X-DSH-Token（= App files/bridge-token 与 Termux ~/.dsh-bridge-token）、
-  X-DSH-Cmd、X-DSH-Timeout；body 即 stdin（装 APK 时用它流式喂 pm install -S）
-- 实现：com.sun.net.httpserver 跑在 App 主进程前台服务里，命令经 Shizuku.newProcess 以
-  adb shell 权限执行（input/screencap/am/pm/uiautomator 全可用，无需 root）
-- token 在部署时随机生成，双端各存一份，只认 127.0.0.1 回环
-
-### 4. Termux bootstrap（v0.118.3 关键事实）
-bootstrap 压缩包内嵌在 termux APK 的 libtermux-bootstrap.so 里，首次启动 App 时由
-TermuxInstaller 解压到 /data/data/com.termux/files/usr（解压含 SYMLINKS.txt 软链处理）；
-usr/ 非空则跳过。因此两个版本都无需联网下载 bootstrap。
-
-### 5. root 通道的 MIUI 姿势（Root 版）
-- su <uid> -c：以 app uid 执行（pkg 拒绝 root 的绕法）
-- install -m：替代 chmod（app 数据目录 chmod 被拦）
-- screencap LD_PRELOAD 回退：修 MIUI libunwindstack 符号问题
-- 文件跨身份传递走 /data/local/tmp 中转
-
-### 6. 独立联网（仅 Root 版）
-- DNS 转发器（Node，零依赖）：监听 53，DoH 到阿里 DNS（IP 直连 + SNI，不依赖本机 DNS）
-- iptables OUTPUT DNAT 把系统 DNS 查询重定向到本地转发器
-- ip -6 route local 接管路由器发来的坏 IPv6 DNS 地址（fe80::5 案例）
-
-### 7. 部署引导（两版共用结构）
-WizardActivity（app/common）：Key 输入 → 一键部署（后台线程）→ 滚动日志 → WebActivity 壳。
-Root 版实现 doDeploy=su 编排；Shizuku 版实现 doDeploy=Shizuku + RUN_COMMAND 编排。
-安装资源（termux.apk 等第三方 APK）构建期由 tools/fetch-assets.ps1 拉取并校验 SHA256，
-随包 assets 分发，不提交 git。
+CI 使用同一基线。真实 SDK 负责校验输入和调度，Java 测试只模拟 Android 权限常量和 Shizuku Binder。模拟的命令与版本切换测试不代表真机授权或网络已通过。旧 `setup-*.sh`、`patch-dsh*.mjs` 和 `tools/phone-probes` 仅用于查阅历史版本，不在 0.3 安装包内。

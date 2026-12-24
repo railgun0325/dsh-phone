@@ -9,7 +9,8 @@ import android.os.Bundle;
 public class TermuxResultReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        Bundle result = intent == null ? null : intent.getBundleExtra(TermuxExec.RESULT_BUNDLE);
-        TermuxExec.deliver(result);
+        if (intent == null) return;
+        Bundle result = intent.getBundleExtra(TermuxExec.RESULT_BUNDLE);
+        TermuxExec.deliver(intent.getAction(), result);
     }
 }

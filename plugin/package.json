@@ -1,7 +1,7 @@
 {
   "name": "dsh-android-control",
-  "version": "0.2.5",
-  "description": "DSH plugin giving the agent hands on Android + mobile web layout",
+  "version": "0.3.0",
+  "description": "Android device tools over Shizuku, su and Termux:API, with a mobile layout for DSH Web",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -15,16 +15,18 @@
     "lib"
   ],
   "dsh": {
+    "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-layout"]
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "*",
-    "@deepseek-ai/cordis": "*"
+    "@deepseek-ai/dsh-tools": "^0.1.5-rc.3 || ^0.2.2-rc.1 || ^0.3.0-rc.1",
+    "@deepseek-ai/cordis": "^4.0.2"
   },
   "engines": {
     "node": ">=20.11"

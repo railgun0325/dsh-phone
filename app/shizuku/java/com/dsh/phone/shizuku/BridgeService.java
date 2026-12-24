@@ -22,7 +22,17 @@ public class BridgeService extends Service {
     private static final String CHANNEL_ID = "dsh_bridge";
     private static final int NOTIF_ID = 36527;
 
+    private static volatile BridgeHttp active;
     private BridgeHttp bridge;
+
+    static boolean listening() {
+        BridgeHttp server = active;
+        return server != null && server.isListening();
+    }
+
+    static int port(android.content.Context ctx) {
+        return ctx.getPackageName().endsWith(".preview") ? 36528 : BridgeHttp.PORT;
+    }
 
     @Override
     public void onCreate() {
@@ -30,8 +40,9 @@ public class BridgeService extends Service {
         createChannel();
         startForegroundCompat();
         if (bridge == null) {
-            bridge = new BridgeHttp(new File(getFilesDir(), "bridge-token"));
+            bridge = new BridgeHttp(new File(getFilesDir(), "bridge-token"), port(this));
         }
+        active = bridge;
         bridge.start();
     }
 
@@ -47,6 +58,7 @@ public class BridgeService extends Service {
 
     @Override
     public void onDestroy() {
+        active = null;
         if (bridge != null) bridge.stop();
         super.onDestroy();
     }
@@ -55,7 +67,7 @@ public class BridgeService extends Service {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel(CHANNEL_ID,
                     "DSH 桥", NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("Shizuku 本地桥（127.0.0.1:36527）");
+            ch.setDescription("DSH Phone 本机命令服务");
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(ch);
         }
@@ -83,7 +95,7 @@ public class BridgeService extends Service {
             b = new Notification.Builder(this);
         }
         return b.setContentTitle("DSH 桥运行中")
-                .setContentText("安卓操控桥已就绪（Shizuku）")
+                .setContentText("通过 Shizuku 执行本机命令，点此管理")
                 .setSmallIcon(android.R.drawable.ic_menu_manage)
                 .setContentIntent(pi)
                 .setOngoing(true)

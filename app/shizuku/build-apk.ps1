@@ -45,13 +45,11 @@ foreach ($a in @('termux.apk','termux-boot.apk','termux-api.apk','shizuku.apk'))
 }
 $payload = Join-Path $outAssets 'payload'
 New-Item -ItemType Directory -Force -Path (Join-Path $payload 'plugin\lib') | Out-Null
+$scriptsDir = Join-Path $repo 'scripts'
+foreach ($s in (Get-Content (Join-Path $scriptsDir 'payload.txt'))) {
+  Copy-Item (Join-Path $scriptsDir $s) (Join-Path $payload $s) -Force
+}
 $payloadFiles = @(
-  @{ src = 'scripts\setup-shizuku.sh';    dst = 'setup-shizuku.sh' },
-  @{ src = 'scripts\start-dsh.sh';        dst = 'start-dsh.sh' },
-  @{ src = 'scripts\patch-dsh.mjs';       dst = 'patch-dsh.mjs' },
-  @{ src = 'scripts\patch-dsh-link.mjs';  dst = 'patch-dsh-link.mjs' },
-  @{ src = 'scripts\cordis.patch.yml';    dst = 'cordis.patch.yml' },
-  @{ src = 'scripts\boot-dsh-shizuku.sh'; dst = 'boot-dsh-shizuku.sh' },
   @{ src = 'plugin\index.js';             dst = 'plugin\index.js' },
   @{ src = 'plugin\package.json';         dst = 'plugin\package.json' },
   @{ src = 'plugin\cordis.patch.yml';     dst = 'plugin\cordis.patch.yml' },
@@ -108,7 +106,7 @@ if (-not (Test-Path $dex)) { throw 'd8 did not produce classes.dex' }
 # --- 5. aapt2 link ---
 Write-Output '--- aapt2 link ---'
 $base = Join-Path $out 'base.apk'
-& $aapt2 link -o $base -I $plat --manifest (Join-Path $proj 'AndroidManifest.xml') --version-code 9 --version-name 0.2.5 $resZip
+& $aapt2 link -o $base -I $plat --manifest (Join-Path $proj 'AndroidManifest.xml') --version-code 16 --version-name 0.3.0 $resZip
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 # --- 6. add assets + dex (forward-slash asset names) ---

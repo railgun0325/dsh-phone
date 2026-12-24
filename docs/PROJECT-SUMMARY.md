@@ -1,3 +1,5 @@
+> 本文记录 0.3 以前的项目状态。当前用法见 [README](../README.md) 和 [架构说明](ARCHITECTURE.md)。
+
 # DSH Phone 项目总结（截至 2026-08-15）
 
 ## 一、项目是什么

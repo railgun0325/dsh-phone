@@ -17,8 +17,10 @@ const which = process.argv[2]
 if (which === 'name') console.log(grab('VERSION_NAME'))
 else if (which === 'code') console.log(grab('VERSION_CODE'))
 else if (which === 'payload') {
-  const lists = [...s.matchAll(/PAYLOAD="([\s\S]*?)"/g)].map((m) => m[1].replace(/\\\n/g, ' '))
-  const entries = [...new Set(lists.join(' ').split(/\s+/).filter(Boolean))]
+  const payload = readFileSync(new URL('../scripts/payload.txt', import.meta.url), 'utf8')
+  const entries = payload.trim().split(/\r?\n/)
+  if (new Set(entries).size !== entries.length || !payload.endsWith('\n') ||
+      entries.some(f => !/^[a-z0-9][a-z0-9.-]*$/.test(f))) throw Error('invalid payload.txt')
   console.log(entries.join('\n'))
 } else {
   console.error('usage: node tools/preflight-facts.mjs <name|code|payload>')

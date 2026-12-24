@@ -52,9 +52,13 @@ public final class ShRoot {
 
     /** Run cmd through su as the given numeric uid (e.g. the Termux app uid). */
     public static Result execAs(String uid, String cmd, int timeoutMs) {
+        return execAs(uid, cmd, null, timeoutMs);
+    }
+
+    public static Result execAs(String uid, String cmd, byte[] input, int timeoutMs) {
         return useMountMaster()
-            ? run(new String[]{"su", "--mount-master", uid, "-c", cmd}, timeoutMs)
-            : run(new String[]{"su", uid, "-c", cmd}, timeoutMs);
+            ? run(new String[]{"su", "--mount-master", uid, "-c", cmd}, input, timeoutMs)
+            : run(new String[]{"su", uid, "-c", cmd}, input, timeoutMs);
     }
 
     /**
@@ -84,6 +88,10 @@ public final class ShRoot {
     }
 
     private static Result run(String[] argv, int timeoutMs) {
+        return run(argv, null, timeoutMs);
+    }
+
+    private static Result run(String[] argv, byte[] input, int timeoutMs) {
         try {
             Process p = new ProcessBuilder(argv).redirectErrorStream(true).start();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -99,6 +107,13 @@ public final class ShRoot {
                 }
             });
             pump.start();
+            Thread feeder = new Thread(() -> {
+                try (java.io.OutputStream stream = p.getOutputStream()) {
+                    if (input != null) stream.write(input);
+                } catch (java.io.IOException ignored) {}
+            }, "dsh-root-stdin");
+            feeder.setDaemon(true);
+            feeder.start();
             if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
                 p.destroyForcibly();
                 p.waitFor(2, TimeUnit.SECONDS);

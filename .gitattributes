@@ -1,0 +1,5 @@
+# Android runs the payload directly after extraction, including Windows builds.
+*.sh text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+scripts/payload.txt text eol=lf

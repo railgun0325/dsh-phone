@@ -1,0 +1,22 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { adapt, readLogin, latestVersion } from '../scripts/android-runtime.mjs'
+
+test('upstream changed a publication site: stop the installation', () => {
+  assert.throws(() => adapt('none', 'x', 'y', 'store'), /store/)
+  assert.equal(adapt('z x', 'x', 'y', 'test'), 'z y')
+  assert.equal(adapt('z y', 'x', 'y', 'test'), 'z y')
+})
+test('only accept the local DSH startup message on the expected port', () => {
+  const token = 'a'.repeat(40)
+  const line = 'dsh web: http://127.0.0.1:3080/?token=' + token
+  assert.equal(readLogin(line + '\n', 3080), token)
+  assert.equal(readLogin(line, 3081), undefined)
+  assert.equal(readLogin(line.replace('127.0.0.1', 'example.com'), 3080), undefined)
+  assert.equal(readLogin('logged ' + line, 3080), undefined)
+})
+test('npm tag resolution accepts concrete versions only', () => {
+  assert.equal(latestVersion('0.3.0-rc.4\n'), '0.3.0-rc.4')
+  assert.throws(() => latestVersion('latest'))
+  assert.throws(() => latestVersion('../test'))
+})

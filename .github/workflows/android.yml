@@ -1,8 +1,7 @@
 name: android-apk
 
-# Builds both DSH Phone flavors on GitHub's runners (no local JDK/Android SDK
-# needed) and uploads them as artifacts. Push the tag / publish the release
-# yourself, or run tools/release-v0.2.x.ps1 from a machine with the APKs.
+# Builds DSH Phone variants on GitHub's runners (no local JDK/Android SDK
+# needed) and uploads them as artifacts. Publication is a separate action.
 on:
   workflow_dispatch:
   push:
@@ -12,17 +11,22 @@ on:
       - 'plugin/**'
       - 'scripts/**'
       - 'tools/**'
+      - 'tests/**'
       - '.github/workflows/android.yml'
 
 env:
-  VERSION_CODE: '15'
-  VERSION_NAME: '0.2.11'
+  VERSION_CODE: '16'
+  VERSION_NAME: '0.3.0'
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
 
       - uses: actions/setup-java@v4
         with:
@@ -37,6 +41,20 @@ jobs:
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
           ls "$ANDROID_SDK_ROOT/build-tools/34.0.0" | head -5
 
+      - name: Install the pinned DSH CLI and SDK for the isolated smoke test
+        run: |
+          version=$(node --input-type=module -e "import {initialVersion} from './scripts/manager.mjs'; console.log(initialVersion)")
+          prefix="$RUNNER_TEMP/dsh-test"
+          npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund --save-exact "@deepseek-ai/dsh@$version"
+          echo "DSH_MODULES=$prefix/node_modules" >> "$GITHUB_ENV"
+          echo "DSH_TOOLS_DIR=$prefix/node_modules/@deepseek-ai/dsh-tools" >> "$GITHUB_ENV"
+
+      - name: Preflight (script syntax, patch targets, version/payload consistency)
+        run: bash tools/preflight.sh
+
+      - name: Fetch third-party assets
+        run: bash tools/fetch-assets.sh
+
       - name: Restore signing keystore
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -48,17 +66,14 @@ jobs:
             echo "::warning::no ANDROID_KEYSTORE_BASE64 secret — a fresh keystore will be generated, so this APK cannot update an existing install"
           fi
 
-      - name: Preflight (script syntax, patch targets, version/payload consistency)
-        run: bash tools/preflight.sh
-
-      - name: Fetch third-party assets
-        run: bash tools/fetch-assets.sh
-
       - name: Build root APK
         run: bash tools/build-apk.sh root
 
       - name: Build shizuku APK
         run: bash tools/build-apk.sh shizuku
+
+      - name: Build side-by-side Shizuku preview
+        run: DSH_PREVIEW=1 bash tools/build-apk.sh shizuku
 
       - name: Stage release files
         run: |
@@ -71,15 +86,5 @@ jobs:
           name: dsh-phone-v${{ env.VERSION_NAME }}
           path: |
             out-release/*.apk
-            out-release/SHA256SUMS-*.txt
+            out-release/SHA256SUMS-v${{ env.VERSION_NAME }}.txt
           if-no-files-found: error
-
-      # First run with no secret: keep this artifact, store the file as the
-      # ANDROID_KEYSTORE_BASE64 secret, then delete the artifact again.
-      - name: Upload freshly generated keystore
-        if: ${{ hashFiles('out-release/KEYSTORE-GENERATED') != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: GENERATED-keystore-move-to-secret-then-delete
-          path: out-release/debug.keystore
-          retention-days: 1

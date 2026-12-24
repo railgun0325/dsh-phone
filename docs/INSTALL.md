@@ -1,96 +1,46 @@
-# 安装手册
+# DSH Phone 0.3 安装与升级
 
-本仓库提供两种安装方式：**一键 APK**（推荐，见 README）与**手动安装**（本文档）。
-只有想了解细节、或在 APK 部署失败需要手动排障时才需要看这篇。
+## 先选对包
 
-## 一、Root 版手动安装（adb 流程）
+- 未 Root 的 ARM64 主力机优先用 Shizuku 版。已有旧版且签名不同，用文件名带 `shizuku-preview` 的预览版，桌面名称为「DSH Phone 预览」。
+- 相同包名和签名才可以覆盖安装。遇到「签名不一致」请保留旧版及 Termux 数据。并排安装只隔离 Android 应用和服务端口，Termux、系统权限状态、API Key 和 0.3 运行目录会共用。
+- 仅在已配置 su 的手机上选择 Root 版。应用安装组件需要超级用户权限。Termux 发起系统操作时也可能触发独立的 su 授权。
 
-### 0. 准备
+## 免 Root 安装
 
-- 电脑：下载 [platform-tools](https://dl.google.com/android/repository/platform-tools-latest-windows.zip) 解压（adb）
-- 手机：开发者选项 → 开 USB 调试 / USB 调试（安全设置）/ USB 安装（小米需登录账号）
-- 手机连电脑：adb devices 出现 device，adb shell su -c id 输出 uid=0（root 正常）
-- 下载 Termux 全家桶 APK（[termux-app](https://github.com/termux/termux-app/releases)、[termux-api](https://github.com/termux/termux-api/releases)、[termux-boot](https://github.com/termux/termux-boot/releases)，arm64 版）
+1. 在 Android 11 或更新系统上，按 [Shizuku 官方指南](https://shizuku.rikka.app/guide/setup/)完成无线调试配对和启动。应用内也可以从「一键部署」打开随包附带的 Shizuku 安装界面。重启手机后需重新启动 Shizuku。
+2. 已有 Termux 时，打开一次并等待初始化完成。若缺失，部署会尝试安装随包附带的 GitHub ARM64 版本及配套组件。系统可能要求确认安装。Termux、Termux:Boot、Termux:API 的签名来源须匹配，已有其他来源的安装时请优先保留数据。
+3. 打开 DSH Phone，首次使用时粘贴 DeepSeek API Key。在 Termux 已有 `~/.dsh-api-key` 时可留空。点「一键部署」或「重新部署」，按提示授予 Shizuku 权限。
+4. 先检查 Shizuku 实际命令身份。能使用 `run-as com.termux` 时会直接在 Termux 身份下部署。如系统提示改用 [Termux RUN_COMMAND](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent)，仅在信任调用应用时允许它在 Termux 中执行命令。在 `~/.termux/termux.properties` 设置一行 `allow-external-apps=true`，执行 `termux-reload-settings` 后重试。该设置会影响其他持有执行权限的应用。
+5. 首次准备需访问 Termux 镜像和 npm，可能升级 Termux 共享的 Node.js 及配套库，其他 Termux 程序也会使用这些版本。请保持网络稳定并留出安装和保留前一版所需的空间。
+6. 自动进入网页后，从「管理」返回原生页面。相机、麦克风、位置及通知功能根据需要在系统设置中授权给对应应用。锁屏后后台联网取决于系统省电策略。
 
-> Termux v0.118.3 起 bootstrap 内置在 APK 中，首次启动自动解压，**无需联网下载 bootstrap**。
+如果已配对的电脑可用，Shizuku 旧版启动脚本遇到库加载失败时，可以使用 `bash tools/start-shizuku.sh <adb-serial>`。它只在已授权的设备上调用已安装版本的启动器并检查进程。无需将配对码写入文件。
 
-### 1. 安装 Termux
+## 从 0.2 升级
 
-```bash
-adb uninstall com.termux            # 装过 Play 停更版（0.101）必须先卸
-adb install -r termux-app.apk
-adb install -r termux-api.apk
-adb install -r termux-boot.apk
-adb shell am start -n com.termux/.app.TermuxActivity   # 首次启动完成 bootstrap
-adb shell dumpsys deviceidle whitelist +com.termux     # 防 MIUI 杀后台
-```
+先结束正在进行的任务。同签名覆盖安装后执行一次「重新部署」。预览版独立安装后点「一键部署」。新版本会沿用已有密钥，在单独的 `~/.dsh-phone/data` 初始化个人资料，不会自动导入 `~/.dsh` 的历史会话、插件或预设。换新密钥会影响后续使用同一个密钥文件的程序。
 
-### 2. 引导 DSH（在 Termux 里）
+标准版使用 3080 端口。旧服务仍占用端口时，请从原启动入口正常停止它，或使用预览版的 3081 端口。预览版保留旧开机脚本。标准版在 Termux:Boot 可用时会创建或更新本项目的启动脚本，需打开一次 Termux:Boot。开机后 Shizuku 授权和后台运行仍由系统管理。
 
-把本仓库 scripts/ 推到手机，再以 termux 身份落盘（app 数据目录 root 直写会被 MIUI 拦，用 su <uid> 通道）：
+## 核心维护
 
-```bash
-adb push scripts/ /data/local/tmp/scripts
-adb shell "su -c 'stat -c %u /data/data/com.termux'"    # 记下 uid，下面统一用 <UID> 代替
-adb shell "su <UID> -c 'mkdir -p ~/dsh-phone && cp /data/local/tmp/scripts/* ~/dsh-phone/'"
-adb shell "su <UID> -c 'cd ~/dsh-phone && bash setup-termux.sh'"   # 或改为 scripts/setup-root.sh
-```
+| 操作 | 何时使用 | 影响 |
+|---|---|---|
+| 打开 DSH | 重启、返回管理页或连接中断 | 重新检查服务和插件，必要时启动 |
+| 检查更新 | 比较已安装版本和 npm 的 latest 标签 | 不切换版本 |
+| 更新核心 | 获取上游 DSH 的新版本 | 试启动成功后重启服务，可能打断当前任务 |
+| 回退到上一版 | 更新后遇到兼容问题 | 切换到前一份程序和插件，保留数据及当前密钥 |
+| 重新部署 | 更换密钥、更新 APK 后同步脚本或修复授权 | 保留当前核心版本，重新部署随包插件和脚本 |
 
-> Termux 的 pkg 拒绝 root 执行，所有包管理操作必须用 su <UID> -c 以 termux 应用 uid 跑。
-> MIUI 上 chmod/重定向写 app 数据目录会被拒，统一用 install -m 与 cp。
+上游 latest 可能是候选版。新版本未通过兼容检查时，查看「运行记录」及[排障手册](TROUBLESHOOTING.md)。如果新版改变了数据格式，回退程序无法撤销该变化。应用的界面、原生桥和兼容补丁仍通过 APK 更新。
 
-脚本要点（scripts/setup-root.sh / setup-shizuku.sh）：apt 镜像回退链（TUNA → USTC → BFSU → 腾讯云 → Termux 官方，403/失败自动换源并强制 IPv4 重试）→
-apt 装 nodejs-lts/git/curl 等 →
-npm registry 换 npmmirror → npm i -g --ignore-scripts @deepseek-ai/dsh → koffi/sharp/node-pty 兼容补丁
-（patch-dsh.mjs）→ 写 web profile cordis.patch.yml。
+## 验证
 
-### 3. 挂载 android-control 插件
+管理页的部署检查不会调用模型。在 Termux 中也可执行只读自检，标准版把下方的 3081 改成 3080。
 
 ```bash
-adb push plugin/ /data/local/tmp/plugin
-# 1) 插件放进 DSH 包内（import 解析用）
-adb shell "su <UID> -c 'mkdir -p /data/data/com.termux/files/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/dsh-android-control/lib && install -m 644 /data/local/tmp/plugin/index.js /data/local/tmp/plugin/package.json /data/local/tmp/plugin/cordis.patch.yml /data/data/com.termux/files/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/dsh-android-control/ && install -m 644 /data/local/tmp/plugin/lib/client.js /data/data/com.termux/files/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/dsh-android-control/lib/'"
-# 2) profile 里放符号链接（loader 从 profile 解析插件名）
-adb shell "su <UID> -c 'mkdir -p ~/.dsh/profiles/web/node_modules && ln -sfn /data/data/com.termux/files/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/dsh-android-control ~/.dsh/profiles/web/node_modules/dsh-android-control'"
-# 3) profile 补丁（禁用安卓不可用插件 + 插入 bash-local 与 android-control）
-adb shell "su <UID> -c 'install -m 644 /data/local/tmp/scripts/cordis.patch.yml ~/.dsh/profiles/web/cordis.patch.yml'"
+node ~/.dsh-phone/current/verify-turn.mjs 3081 "$HOME" --health
 ```
 
-### 4. 授权 Magisk su
-
-手机上打开任意 Termux 会话执行 su，弹窗点「允许」（或按 TROUBLESHOOTING 写 magisk.db 免弹窗）。
-
-### 5. API Key 与启动
-
-```bash
-adb shell "su <UID> -c 'bash ~/dsh-phone/install-api-key.sh sk-你的key'"
-adb shell "su <UID> -c 'setsid bash ~/dsh-phone/start-dsh.sh'"
-adb forward tcp:3081 tcp:3080   # 电脑浏览器 http://127.0.0.1:3081
-```
-
-### 6. 开机自启与 DNS 修复（root）
-
-把 boot-dsh.sh 放进 ~/.termux/boot/；Root 版内含 dns-fwd.mjs（DoH 转发器）+ iptables 重定向，
-修路由器坏 DNS；详见 ARCHITECTURE.md。
-
-## 二、Shizuku 版手动安装（未 root）
-
-```bash
-# 1) 手机上安装 Shizuku 并激活（无线调试配对，官方教程 https://shizuku.rikka.app/zh-hans/）
-# 2) 经 Shizuku shell（或电脑 adb）装 Termux 全家桶：
-adb install -r termux-app.apk && adb install -r termux-api.apk && adb install -r termux-boot.apk
-adb shell am start -n com.termux/.app.TermuxActivity    # 完成 bootstrap
-# 3) 在 Termux 里跑 scripts/setup-shizuku.sh（apt/npm 同上，无 root 步骤）
-# 4) 装本仓库的 Shizuku 版 APK：它提供 127.0.0.1:36527 的本地桥，插件经桥执行 adb 级命令；
-#    桥 token 写在 Termux 的 ~/.dsh-bridge-token（与 App 内 files/bridge-token 一致）
-# 5) API Key：bash ~/dsh-phone/install-api-key.sh sk-你的key；setsid bash start-dsh.sh
-```
-
-## 三、验证
-
-```bash
-# 看 dsh 日志
-adb shell "su <UID> -c 'tail -50 ~/dsh-web.log'"
-# 验证会话创建 API
-curl -s -X POST http://127.0.0.1:3081/api/session.create -H 'Content-Type: application/json' -d '{"type":"client-request","method":"session.create","rpcId":"t","payload":{}}'
-```
+`HEALTH_OK` 表示本机登录、会话列表和安卓插件状态正常。去掉 `--health` 会创建一个新会话并发出一次真实请求，可能产生费用。完整验收还需在手机上核对实际回复和工具执行效果。

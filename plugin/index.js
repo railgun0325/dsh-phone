@@ -1,134 +1,193 @@
 /**
- * DSH plugin: give the agent hands on the Android system.
- * Rooted-device toolset over Magisk su: shell, tap/swipe/text/key events,
- * screenshot, UI-automator dump, app control, package ops, termux-api clipboard.
+ * DSH Android tools. Screen, package and system operations use the phone's
+ * Shizuku bridge or su. Termux:API calls stay under the Termux app UID.
  * @module dsh-android-control
  */
-
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFileSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 export const name = 'android-control'
 export const inject = ['tools']
 
 const execFileP = promisify(execFile)
-// Root cannot write into the app data dir on MIUI; /data/local/tmp is root-writable and app-readable.
-const SHOTS_DIR = '/data/local/tmp/dsh-shots'
-
-/** Render any canonical JSON value as model-facing text. */
+const MEDIA_DIR = join(homedir(), 'dsh-shots')
+const BRIDGE_TOKEN = process.env.DSH_PHONE_BRIDGE_FILE ?? join(homedir(), '.dsh-bridge-token')
+const BRIDGE_URL = process.env.DSH_PHONE_BRIDGE_PORT === '36528'
+  ? 'http://127.0.0.1:36528/exec' : 'http://127.0.0.1:36527/exec'
 const renderJson = (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+const failed = (backend, stderr) => ({ ok: false, code: -1, stdout: '', stderr, backend })
 
-/** Magisk su candidates, in lookup order. */
-const SU_CANDIDATES = ['/system/bin/su', '/system/xbin/su', '/sbin/su', 'su']
-let suBin = undefined
-let suChecked = false
-
-/** Resolve a working su binary once; undefined when the device is not rooted. */
+let suBin
 function resolveSu() {
-  if (suChecked) return suBin
-  suChecked = true
-  for (const candidate of SU_CANDIDATES) {
+  if (suBin !== undefined) return suBin
+  for (const candidate of ['/system/bin/su', '/system/xbin/su', '/sbin/su', 'su']) {
     try {
-      const stdout = execFileSync(candidate, ['-c', 'id'], { encoding: 'utf8', timeout: 8000 })
-      if (String(stdout).includes('uid=0')) {
-        suBin = candidate
-        return suBin
-      }
+      const uid = execFileSync(candidate, ['-c', 'id -u'], {
+        encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      if (uid.trim() === '0') return (suBin = candidate)
     } catch { /* try next */ }
   }
-  return undefined
+  return (suBin = null)
 }
 
-/** Shizuku bridge: local HTTP endpoint served by the DSH Phone app's daemon UserService.
- *  The token is written to ~/.dsh-bridge-token during one-tap deployment. */
-const BRIDGE_PORT = 36527
-let bridgeConfig = undefined
-let bridgeChecked = false
-
-function bridgeTarget() {
-  if (bridgeChecked) return bridgeConfig
-  bridgeChecked = true
-  const candidates = [
-    process.env.HOME ? process.env.HOME + '/.dsh-bridge-token' : null,
-    '/data/data/com.termux/files/home/.dsh-bridge-token',
-  ]
-  let token = undefined
-  for (const p of candidates) {
-    if (!p) continue
-    try { token = readFileSync(p, 'utf8').trim() } catch { token = '' }
-    if (token) break
-  }
-  if (!token) return undefined
-  bridgeConfig = { url: 'http://127.0.0.1:' + BRIDGE_PORT + '/exec', token }
-  return bridgeConfig
-}
-
-/** Run one command through the Shizuku bridge (unrooted devices). */
-async function runViaBridge(cmd, timeoutMs, signal) {
-  const bridge = bridgeTarget()
-  if (!bridge) {
-    return { ok: false, code: -1, stdout: '', stderr: 'root requested but no su and no Shizuku bridge (missing ~/.dsh-bridge-token)', root: false }
-  }
+async function runViaBridge(command, token, timeoutMs, signal) {
+  const fail = message => failed('shizuku', message)
+  if (!token) return fail('缺少桥接令牌，请在 DSH Phone 重新部署 Shizuku 版。')
+  if (!command.trim() || command.includes('\0')) return fail('命令不能为空或包含 NUL。')
+  if (Buffer.byteLength(command) > 64 * 1024) return fail('Shizuku 命令超过 64 KiB，请分步执行。')
+  // The legacy Java bridge trims command headers. Only use that transport for
+  // short printable ASCII that survives HTTP header normalization unchanged.
+  const headerSafe = command.length <= 2048 && /^[ -~]+$/.test(command) && command.trim() === command
+  const deadline = AbortSignal.timeout(timeoutMs + 3000)
   try {
-    const res = await fetch(bridge.url, {
+    const res = await fetch(BRIDGE_URL, {
       method: 'POST',
+      redirect: 'error',
       headers: {
-        'x-dsh-token': bridge.token,
-        'x-dsh-cmd': cmd,
+        'x-dsh-token': token,
         'x-dsh-timeout-ms': String(timeoutMs),
+        ...(headerSafe ? { 'x-dsh-cmd': command } : { 'content-type': 'text/plain; charset=utf-8' }),
       },
-      signal,
+      body: headerSafe ? undefined : command,
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     })
-    const body = await res.json().catch(() => ({}))
+    if (res.status === 401) {
+      await res.body?.cancel()
+      return fail('Shizuku HTTP 401，桥接令牌不匹配，请在 DSH Phone 重新部署。')
+    }
+    const data = await res.json().catch(() => null)
+    if (!res.ok) {
+      const detail = data?.stderr || data?.error || ''
+      return fail('Shizuku HTTP ' + res.status + ' ' + detail +
+        (!headerSafe && res.status === 400 ? ' 请更新 DSH Phone 至支持 UTF-8 命令的版本。' : ''))
+    }
+    if (!Number.isInteger(data?.exitCode) || typeof data.stdout !== 'string' || typeof data.stderr !== 'string') {
+      return fail('Shizuku 桥的 JSON 响应无效，请检查 DSH Phone 服务。')
+    }
+    const ok = data.exitCode === 0 && data.ok !== false
     return {
-      ok: body.exitCode === 0,
-      code: typeof body.exitCode === 'number' ? body.exitCode : -1,
-      stdout: String(body.stdout ?? ''),
-      stderr: String(body.stderr ?? ''),
-      root: false,
-      bridge: true,
+      ok, code: data.exitCode, stdout: data.stdout, backend: 'shizuku',
+      stderr: data.stderr || (ok ? '' : 'Shizuku 命令失败，退出码 ' + data.exitCode),
     }
   } catch (err) {
-    return { ok: false, code: -1, stdout: '', stderr: 'bridge call failed: ' + (err && err.message ? err.message : err), root: false, bridge: true }
+    if (signal?.aborted) return fail('操作已取消。')
+    if (deadline.aborted) return fail('等待 Shizuku 超时，请检查 DSH Phone 前台服务。')
+    return fail('无法连接 Shizuku 桥，请打开 DSH Phone 并确认 Shizuku 正在运行且已授权。' +
+      (err.cause?.code ? ' (' + err.cause.code + ')' : ''))
   }
 }
 
-/** Run one command on the device. root=true routes through su (or the Shizuku bridge
- *  when the device is not rooted); never throws. */
-async function run(cmd, options) {
-  const opts = options ?? {}
-  const root = opts.root !== false
-  const timeout = opts.timeout ?? 120000
-  const signal = opts.signal
-  const su = root ? resolveSu() : undefined
-  if (root && su === undefined) {
-    return runViaBridge(cmd, timeout, signal)
+/** root=true is the historical "system shell" flag. In the Shizuku
+ * edition, a missing/rotated token must never silently trigger a su prompt.
+ */
+async function run(cmd, { root = true, timeout = 120000, signal } = {}) {
+  let file = 'sh'
+  let backend = 'termux'
+  if (root) {
+    const setting = process.env.DSH_ANDROID_BACKEND
+    if (setting !== 'root') {
+      // Read for each command. Re-deploying may rotate this token without
+      // restarting the web server or the plugin.
+      let token
+      try {
+        token = (await readFile(BRIDGE_TOKEN, 'utf8')).trim()
+      } catch (err) {
+        if (err.code !== 'ENOENT') return failed('shizuku', '无法读取桥接令牌')
+      }
+      if (token !== undefined || setting === 'shizuku') return runViaBridge(cmd, token, timeout, signal)
+    }
+    backend = 'root'
+    file = resolveSu()
+    if (!file) return failed(backend, '未找到 su 或桥接令牌，请检查 DSH Phone 部署。')
   }
-  const file = root ? su : 'sh'
   try {
     const { stdout, stderr } = await execFileP(file, ['-c', cmd], { timeout, signal, maxBuffer: 16 * 1024 * 1024 })
-    return { ok: true, code: 0, stdout: String(stdout), stderr: String(stderr), root: root }
+    return { ok: true, code: 0, stdout, stderr, backend }
   } catch (err) {
-    return {
-      ok: false,
-      code: typeof err.code === 'number' ? err.code : 1,
-      stdout: String(err.stdout ?? ''),
-      stderr: String(err.stderr ?? err.message ?? err),
-      root: root,
-    }
+    const code = typeof err.code === 'number' ? err.code : -1
+    const reason = signal?.aborted ? '操作已取消' : err.killed ? '命令超时' : err.code ?? '命令失败'
+    return { ok: false, code, stdout: String(err.stdout ?? ''), stderr: String(err.stderr || reason), backend }
   }
 }
 
-/** Shell-quote one argument inside a root-shell command. */
 function shq(value) {
   return "'" + String(value).split("'").join("'\\''") + "'"
 }
 
-/** Escape text for Android input text (spaces become %s). */
-function inputTextEscaped(text) {
-  return String(text).split("'").join("'\\''").replace(/ /g, '%s')
+async function runInput(command, options) {
+  const result = await run(command, options)
+  const detail = result.stderr + '\n' + result.stdout
+  if (/INJECT_EVENTS|Injecting input events/i.test(detail)) {
+    return failed(result.backend, '系统拒绝模拟输入（INJECT_EVENTS）。小米手机请检查开发者选项中的“USB 调试（安全设置）”，仅在信任调试端时启用。')
+  }
+  if (/SecurityException|Permission Denial|^Error:/im.test(detail)) {
+    return failed(result.backend, detail.trim().slice(0, 1000))
+  }
+  return result
+}
+
+function mediaPath(name, extension) {
+  if (!name || /[\/\\\x00-\x1f]/.test(name) || !extension.test(name)) return undefined
+  return join(MEDIA_DIR, name)
+}
+
+/** Only transfer through stdout. A Shizuku-created /data/local/tmp file
+ * can be unreadable by Termux even after chmod on SELinux devices.
+ */
+async function captureScreen(path, signal) {
+  const capture = 'screencap -p | base64'
+  let res = await run(capture, { timeout: 25000, signal })
+  if (/CANNOT LINK EXECUTABLE|libunwindstack|Xzs_/.test(res.stderr) && !signal?.aborted) {
+    // Keep the workaround for Xiaomi ROMs with a conflicting liblzma.
+    res = await run('env LD_PRELOAD=/system/lib64/liblzma.so:/system/lib64/libz.so ' + capture, { timeout: 25000, signal })
+  }
+  if (!res.ok) return { ok: false, error: res.stderr.trim() || 'screencap failed' }
+  const png = Buffer.from(res.stdout, 'base64')
+  if (png.length < 45 || png.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452'
+      || png.subarray(-12).toString('hex') !== '0000000049454e44ae426082') {
+    return { ok: false, error: res.stderr.trim() || '未收到完整 PNG，请检查截图权限或桥接输出上限。' }
+  }
+  try {
+    await mkdir(MEDIA_DIR, { recursive: true, mode: 0o700 })
+    await writeFile(path, png, { mode: 0o600, flag: 'wx', signal })
+    return { ok: true, path, width: png.readUInt32BE(16), height: png.readUInt32BE(20), bytes: png.length }
+  } catch (err) {
+    return { ok: false, error: err.code === 'EEXIST' ? '截图文件已存在，请更换文件名。' : err.message }
+  }
+}
+
+/** AOSP input text uses KeyCharacterMap and rewrites every literal "%s"
+ * to a space. Split that pair and let the shell keep quoted spaces intact.
+ * For non-ASCII, write UTF-8 via stdin and ask the focused app to paste.
+ */
+async function typeText(text, signal) {
+  if (!text || text.includes('\0')) return { ok: false, error: '请输入非空文本，不能包含 NUL。' }
+  const paste = /[^ -~]/.test(text)
+  if (paste) {
+    const clip = await setClipboard(text, signal)
+    if (!clip.ok) return clip
+  }
+  const cmd = paste ? 'input keyevent KEYCODE_PASTE'
+    : text.split(/(?<=%)(?=s)/).map(part => 'input text ' + shq(part)).join(' && ')
+  const res = await runInput(cmd, { timeout: 10000, signal })
+  if (!res.ok) return { ok: false, error: res.stderr.trim() }
+  return paste
+    ? { ok: true, method: 'paste', note: '已覆盖剪贴板并发送粘贴键，请使用 android_ui_dump 确认目标输入框内容。' }
+    : { ok: true, method: 'input' }
+}
+
+async function setClipboard(text, signal) {
+  const res = await termux('printf %s ' + shq(text) + ' | termux-clipboard-set', 15000, signal)
+  const detail = (res.stderr + ' ' + res.stdout).trim()
+  if (!res.ok || /error|exception|denied|not installed|failed/i.test(detail)) {
+    return { ok: false, error: detail.slice(-500) || '请检查 Termux:API 的剪贴板权限。' }
+  }
+  return { ok: true }
 }
 
 const KEYCODE_NAMES = {
@@ -141,30 +200,56 @@ const KEYCODE_NAMES = {
 /** Map a named or numeric key to an input keyevent argument. */
 function keyeventArg(key) {
   if (typeof key === 'number') return String(key)
-  const k = String(key).trim().toLowerCase()
+  const k = String(key).trim().toLowerCase().replace(/^keycode_/, '')
   if (/^\d+$/.test(k)) return k
-  const mapped = KEYCODE_NAMES[k]
+  const mapped = Object.hasOwn(KEYCODE_NAMES, k) ? KEYCODE_NAMES[k] : undefined
   if (mapped !== undefined) return String(mapped)
   const camel = k.toUpperCase().replace(/[^A-Z0-9]/g, '_')
   return 'KEYCODE_' + camel
 }
 
 /** Resolve the device's physical size as [w, h] for gesture math. */
-async function screenSize() {
-  const res = await run('wm size', { timeout: 10000 })
-  const m = res.stdout.match(/(\d+)x(\d+)/)
+async function screenSize(signal) {
+  const res = await run('wm size', { timeout: 10000, signal })
+  const m = [...res.stdout.matchAll(/(\d+)x(\d+)/g)].at(-1)
   if (m) return [Number(m[1]), Number(m[2])]
-  return [1080, 2400]
+  return { error: res.stderr.trim() || '无法读取屏幕尺寸' }
 }
 
 // ---- plugin v2: termux-api hardware helpers ------------------------------
 
-/** Media output directory (plugin runs as the com.termux uid). */
-const MEDIA_DIR = (process.env.HOME || '/data/data/com.termux/files/home') + '/dsh-shots'
-
 /** Run one command as the plain Termux uid — termux-api tools must not go through su. */
-function termux(cmd, timeout, signal) {
-  return run(cmd, { root: false, timeout, signal })
+async function termux(cmd, timeout, signal) {
+  const result = await run(cmd, { root: false, timeout, signal })
+  // Some Termux:API releases return an error object or message on stdout
+  // and still exit 0. Never apply this interpretation to android_shell.
+  const error = tryJson(result.stdout)?.error
+  if (result.ok && (error || /^(error:|permission denied|securityexception)/im.test(result.stdout))) {
+    return failed('termux', String(error || result.stdout).trim().slice(-1000))
+  }
+  return result
+}
+
+async function readBrightness(signal) {
+  const res = await run('/system/bin/settings get system screen_brightness; echo MODE=$(/system/bin/settings get system screen_brightness_mode)', { timeout: 10000, signal })
+  const value = res.stdout.match(/^(\d+)\s*$/m)
+  const mode = res.stdout.match(/^MODE=(\d+)/m)
+  return res.ok && value
+    ? { value: Number(value[1]), mode: mode ? Number(mode[1]) : null }
+    : { error: (res.stderr || res.stdout || '无法读取亮度').trim().slice(-500) }
+}
+
+/** System battery data remains available on phones without Termux:API. */
+function readBattery(text) {
+  const fields = Object.fromEntries([...text.matchAll(/^\s*(level|scale|temperature|status):\s*(\d+)/gm)]
+    .map(([, key, value]) => [key, Number(value)]))
+  if (fields.level === undefined) return undefined
+  return {
+    percentage: Math.round(fields.level * 100 / (fields.scale || 100)),
+    temperature: fields.temperature === undefined ? undefined : fields.temperature / 10,
+    status: ['UNKNOWN', 'UNKNOWN', 'CHARGING', 'DISCHARGING', 'NOT_CHARGING', 'FULL'][fields.status],
+    source: 'dumpsys',
+  }
 }
 
 /** Clamp an integer argument to [min,max]; fall back to dflt when absent/not finite. */
@@ -204,11 +289,10 @@ function cleanJson(value) {
 export function apply(ctx) {
   /** Register a tool, wrapping execute so its return value is always lossless JSON. */
   function register(tool) {
-    if (typeof tool.execute === 'function') {
-      const inner = tool.execute
-      tool.execute = async (args, exec) => cleanJson(await inner(args, exec))
-    }
-    ctx.tools.register(tool)
+    ctx.tools.register({
+      ...tool,
+      execute: async (args, exec) => cleanJson(await tool.execute(args, exec)),
+    })
   }
   register(defineTool({
     name: 'android_shell',
@@ -220,14 +304,14 @@ export function apply(ctx) {
       + 'Returns exit code, stdout and stderr. Defaults to root=true; use root=false for plain termux commands.',
     parameters: {
       command: { type: 'string', required: true, description: 'The shell command to execute.' },
-      root: { type: 'boolean', description: 'Run through Magisk su. Default true.' },
+      root: { type: 'boolean', description: 'System channel (Shizuku or su), default true. Set false for Termux.' },
       timeoutMs: { type: 'integer', description: 'Timeout in milliseconds (default 120000, max 300000).' },
     },
     output: { schema: { type: 'json' }, render: renderJson },
     async execute(args, exec) {
-      const timeout = Math.min(Math.max(args.timeoutMs ?? 120000, 1000), 300000)
+      const timeout = clampInt(args.timeoutMs, 1000, 300000, 120000)
       const res = await run(args.command, { root: args.root !== false, timeout, signal: exec.signal })
-      return { ok: res.ok, code: res.code, stdout: res.stdout.slice(-20000), stderr: res.stderr.slice(-4000), truncated: res.stdout.length > 20000 }
+      return { ok: res.ok, backend: res.backend, code: res.code, stdout: res.stdout.slice(-20000), stderr: res.stderr.slice(-4000), truncated: res.stdout.length > 20000 || res.stderr.length > 4000 }
     },
   }))
 
@@ -241,23 +325,12 @@ export function apply(ctx) {
       filename: { type: 'string', description: 'Output PNG name (default screen-<timestamp>.png).' },
     },
     output: { schema: { type: 'json' }, render: renderJson },
-    timeoutMs: 30000,
+    timeoutMs: 60000,
     async execute(args, exec) {
       const name = args.filename ?? 'screen-' + Date.now() + '.png'
-      const path = SHOTS_DIR + '/' + name
-      // 755 dir + 644 file so the PNG stays readable by Termux even when the
-      // Shizuku bridge (shell uid) creates it under /data/local/tmp.
-      const mkdir = 'mkdir -p ' + shq(SHOTS_DIR) + ' && chmod 755 ' + shq(SHOTS_DIR)
-      // Some MIUI builds fail to link screencap against libunwindstack symbols
-      // (Xzs_*); retrying with these preloads fixes the linker error.
-      const preload = 'env LD_PRELOAD=/system/lib64/liblzma.so:/system/lib64/libz.so '
-      const try1 = mkdir + ' && screencap -p ' + shq(path) + ' && chmod 644 ' + shq(path)
-      let res = await run(try1, { timeout: 25000, signal: exec.signal })
-      if (!res.ok) {
-        const try2 = mkdir + ' && ' + preload + 'screencap -p ' + shq(path) + ' && chmod 644 ' + shq(path)
-        res = await run(try2, { timeout: 25000, signal: exec.signal })
-      }
-      return res.ok ? { ok: true, path } : { ok: false, error: res.stderr.trim() || 'screencap failed' }
+      const path = mediaPath(name, /\.png$/i)
+      if (!path) return { ok: false, error: '请输入 PNG 文件名，不含路径。' }
+      return captureScreen(path, exec.signal)
     },
   }))
 
@@ -274,7 +347,7 @@ export function apply(ctx) {
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 15000,
     async execute(args, exec) {
-      const res = await run('input tap ' + args.x + ' ' + args.y, { timeout: 10000, signal: exec.signal })
+      const res = await runInput('input tap ' + args.x + ' ' + args.y, { timeout: 10000, signal: exec.signal })
       return { ok: res.ok, x: args.x, y: args.y, error: res.ok ? undefined : res.stderr.trim() }
     },
   }))
@@ -294,8 +367,8 @@ export function apply(ctx) {
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 15000,
     async execute(args, exec) {
-      const dur = args.durationMs ?? 300
-      const res = await run('input swipe ' + args.x1 + ' ' + args.y1 + ' ' + args.x2 + ' ' + args.y2 + ' ' + dur, { timeout: 10000, signal: exec.signal })
+      const dur = clampInt(args.durationMs, 1, 8000, 300)
+      const res = await runInput('input swipe ' + args.x1 + ' ' + args.y1 + ' ' + args.x2 + ' ' + args.y2 + ' ' + dur, { timeout: 10000, signal: exec.signal })
       return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() }
     },
   }))
@@ -304,15 +377,14 @@ export function apply(ctx) {
     name: 'android_text',
     description:
       'Type text into the currently focused field via Android input injection. '
-      + 'Spaces and quotes are handled automatically. Best used right after tapping a text field.',
+      + 'Non-ASCII and multiline text overwrite the clipboard via Termux:API and send PASTE. Verify the focused field via android_ui_dump.',
     parameters: {
       text: { type: 'string', required: true, description: 'Text to type.' },
     },
     output: { schema: { type: 'json' }, render: renderJson },
-    timeoutMs: 15000,
+    timeoutMs: 35000,
     async execute(args, exec) {
-      const res = await run('input text ' + shq(inputTextEscaped(args.text)), { timeout: 10000, signal: exec.signal })
-      return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() }
+      return typeText(args.text, exec.signal)
     },
   }))
 
@@ -328,7 +400,7 @@ export function apply(ctx) {
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 15000,
     async execute(args, exec) {
-      const res = await run('input keyevent ' + keyeventArg(args.key), { timeout: 10000, signal: exec.signal })
+      const res = await runInput('input keyevent ' + keyeventArg(args.key), { timeout: 10000, signal: exec.signal })
       return { ok: res.ok, key: args.key, error: res.ok ? undefined : res.stderr.trim() }
     },
   }))
@@ -344,8 +416,14 @@ export function apply(ctx) {
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 30000,
     async execute(args, exec) {
-      const res = await run('monkey -p ' + args.package + ' -c android.intent.category.LAUNCHER 1', { timeout: 20000, signal: exec.signal })
-      return { ok: res.ok, package: args.package, error: res.ok ? undefined : (res.stderr + res.stdout).trim().slice(-2000) }
+      if (!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(args.package)) {
+        return { ok: false, error: '请填写完整的安卓应用包名。' }
+      }
+      const command = 'am start -W --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ' + shq(args.package)
+      const res = await run(command, { timeout: 20000, signal: exec.signal })
+      const output = (res.stderr + '\n' + res.stdout).trim()
+      const ok = res.ok && /^Status:\s*ok\s*$/im.test(output) && !/^Error[: ]/im.test(output)
+      return { ok, package: args.package, error: ok ? undefined : output.slice(-2000) || '未确认应用启动成功。' }
     },
   }))
 
@@ -362,7 +440,11 @@ export function apply(ctx) {
         'dumpsys activity activities 2>/dev/null | grep -iE \'topResumedActivity|mResumedActivity\' | head -5; dumpsys window 2>/dev/null | grep -iE \'mCurrentFocus|mFocusedApp\' | head -5',
         { timeout: 15000, signal: exec.signal },
       )
-      return { ok: true, focus: res.stdout.trim().slice(0, 4000) || '(empty)', error: res.stderr.trim().slice(0, 500) }
+      const focus = res.stdout.trim().slice(0, 4000)
+      const component = focus.match(/([a-zA-Z][\w.]+)\/([\w.$]+)/)
+      return res.ok && component
+        ? { ok: true, package: component[1], activity: component[2], focus }
+        : { ok: false, focus, error: res.stderr.trim().slice(0, 500) || '未找到前台应用，手机可能处于锁屏或切换界面中。' }
     },
   }))
 
@@ -372,18 +454,27 @@ export function apply(ctx) {
       'Dump the current screen hierarchy via uiautomator as XML (truncated to maxChars, default 12000). '
       + 'Use it to find element bounds, text and resource-ids before tapping or typing.',
     parameters: {
-      maxChars: { type: 'integer', description: 'Truncate XML to this many characters (default 12000).' },
+      maxChars: { type: 'integer', description: 'Return at most this many characters (default 12000, maximum 60000).' },
+      offset: { type: 'integer', description: 'Offset into a fresh dump. Use nextOffset on an unchanged screen to read more.' },
     },
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 90000,
     async execute(args, exec) {
-      const path = '/data/local/tmp/ui-dump-' + Date.now() + '.xml'
-      const res = await run('uiautomator dump ' + shq(path) + ' >/dev/null 2>&1 && cat ' + shq(path) + ' && rm -f ' + shq(path), { timeout: 80000, signal: exec.signal })
-      const xml = res.stdout
-      const max = typeof args.maxChars === 'number' ? args.maxChars : 12000
-      return res.ok
-        ? { ok: true, length: xml.length, truncated: xml.length > max, xml: xml.slice(0, max) }
-        : { ok: false, error: res.stderr.trim() || 'uiautomator dump failed' }
+      // Some versions print an error but exit 0. Never let an empty or
+      // stale file count as a successful dump.
+      const command = 'tmp=$(mktemp /data/local/tmp/dsh-ui.XXXXXXXX) || exit 1; '
+        + 'trap \'rm -f "$tmp"\' EXIT; uiautomator dump "$tmp" >&2 && cat "$tmp"'
+      const res = await run(command, { timeout: 80000, signal: exec.signal })
+      const xml = res.stdout.trim()
+      if (!res.ok || !/<hierarchy\b/.test(xml) || !xml.endsWith('</hierarchy>')) {
+        return { ok: false, error: res.stderr.trim().slice(-1000) || '未得到完整 UI 层级，请确认屏幕已解锁、动画已停止。' }
+      }
+      const offset = clampInt(args.offset, 0, xml.length, 0)
+      const end = offset + clampInt(args.maxChars, 1, 60000, 12000)
+      return {
+        ok: true, length: xml.length, offset, truncated: end < xml.length,
+        nextOffset: end < xml.length ? end : undefined, xml: xml.slice(offset, end),
+      }
     },
   }))
 
@@ -398,8 +489,10 @@ export function apply(ctx) {
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 300000,
     async execute(args, exec) {
-      const res = await run('pm install -r -g ' + shq(args.path), { timeout: 280000, signal: exec.signal })
-      return { ok: res.ok, path: args.path, output: (res.stdout + res.stderr).trim().slice(-4000) }
+      if (!args.path.startsWith('/') || !/\.apk$/i.test(args.path)) return { ok: false, error: '请使用 APK 的绝对路径。' }
+      const res = await run('pm install -r ' + shq(args.path), { timeout: 280000, signal: exec.signal })
+      const output = (res.stdout + '\n' + res.stderr).trim().slice(-4000)
+      return { ok: res.ok && /^Success\s*$/m.test(output), path: args.path, output }
     },
   }))
 
@@ -414,10 +507,11 @@ export function apply(ctx) {
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 30000,
     async execute(args, exec) {
-      const grep = args.filter ? ' | grep ' + shq(args.filter) : ''
-      const res = await run('pm list packages' + grep, { timeout: 20000, signal: exec.signal })
-      const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean)
-      return { ok: res.ok, count: lines.length, packages: lines.slice(0, 500) }
+      const res = await run('pm list packages --user current', { timeout: 20000, signal: exec.signal })
+      const lines = res.stdout.split(/\r?\n/).filter(line => line.startsWith('package:'))
+      if (!res.ok || !lines.length) return { ok: false, error: (res.stderr || res.stdout).trim().slice(-1000) || '无法读取应用列表。' }
+      const matches = lines.filter(line => !args.filter || line.includes(args.filter))
+      return { ok: true, count: matches.length, packages: matches.slice(0, 500), truncated: matches.length > 500 }
     },
   }))
 
@@ -425,17 +519,17 @@ export function apply(ctx) {
     name: 'android_wake_unlock',
     description:
       'Wake the screen and swipe up to dismiss the lock screen (no PIN). '
-      + 'If a PIN/password lockscreen is set, the swipe only reaches the PIN entry; the agent '
-      + 'can then type the PIN with android_tap/android_text if the user supplies it.',
+      + 'If a PIN/password is required, wait for the owner to unlock the phone.',
     parameters: {},
     output: { schema: { type: 'json' }, render: renderJson },
-    timeoutMs: 20000,
+    timeoutMs: 30000,
     async execute(args, exec) {
-      const size = await screenSize()
+      const size = await screenSize(exec.signal)
+      if (size.error) return { ok: false, error: size.error }
       const w = size[0]
       const h = size[1]
-      const cmd = 'input keyevent KEYCODE_WAKEUP; sleep 0.4; input swipe ' + Math.round(w / 2) + ' ' + Math.round(h * 0.85) + ' ' + Math.round(w / 2) + ' ' + Math.round(h * 0.25) + ' 200'
-      const res = await run(cmd, { timeout: 15000, signal: exec.signal })
+      const cmd = 'input keyevent KEYCODE_WAKEUP && sleep 0.4 && input swipe ' + Math.round(w / 2) + ' ' + Math.round(h * 0.85) + ' ' + Math.round(w / 2) + ' ' + Math.round(h * 0.25) + ' 200'
+      const res = await runInput(cmd, { timeout: 15000, signal: exec.signal })
       return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() }
     },
   }))
@@ -455,8 +549,7 @@ export function apply(ctx) {
     async execute(args, exec) {
       if (args.action === 'set') {
         if (args.text === undefined) return { ok: false, error: 'text is required for action=set' }
-        const res = await run('termux-clipboard-set ' + shq(args.text), { root: false, timeout: 15000, signal: exec.signal })
-        return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() }
+        return setClipboard(args.text, exec.signal)
       }
       const res = await run('termux-clipboard-get', { root: false, timeout: 15000, signal: exec.signal })
       return res.ok ? { ok: true, text: res.stdout } : { ok: false, error: res.stderr.trim() || 'clipboard get failed' }
@@ -468,48 +561,39 @@ export function apply(ctx) {
   register(defineTool({
     name: 'android_status',
     description:
-      'Snapshot the phone hardware state: battery (percentage/charging/temperature), current screen brightness and mode, '
-      + 'volume levels, screen on-off + lock state, and a short network summary (default route, cellular type, 2s internet probe). '
-      + 'Battery and volume read through Termux:API as the Termux uid; brightness and screen state read through the root/Shizuku channel.',
+      'Read local battery, brightness, volume, screen, default routes and cellular type. Missing sources are reported individually. No external network probe.',
     parameters: {},
     output: { schema: { type: 'json' }, render: renderJson },
-    timeoutMs: 45000,
+    timeoutMs: 25000,
     async execute(args, exec) {
-      const [battery, volume, brightness, screen, network] = await Promise.all([
-        termux('termux-battery-status', 15000, exec.signal),
-        termux('termux-volume', 15000, exec.signal),
-        run('/system/bin/settings get system screen_brightness; echo MODE=$(/system/bin/settings get system screen_brightness_mode)', { timeout: 10000, signal: exec.signal }),
-        run("dumpsys power 2>/dev/null | grep -m1 -o 'mWakefulness=[A-Za-z]*'; dumpsys window 2>/dev/null | grep -m1 -o 'mDreamingLockscreen=[a-z]*'", { timeout: 15000, signal: exec.signal }),
-        termux('ip route 2>/dev/null | head -3; echo CELL=$(getprop gsm.network.type); (ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 && echo internet=online) || echo internet=offline', 15000, exec.signal),
+      const diagnostic = 'dumpsys battery; '
+        + "dumpsys power | grep -m1 -o 'mWakefulness=[A-Za-z]*'; "
+        + "dumpsys window | grep -m1 -o 'mDreamingLockscreen=[a-z]*'; "
+        + "ip route show table all | grep '^default ' | head -3; echo CELL=$(getprop gsm.network.type)"
+      const [batteryRes, volumeRes, brightness, system] = await Promise.all([
+        termux('termux-battery-status', 8000, exec.signal),
+        termux('termux-volume', 8000, exec.signal),
+        readBrightness(exec.signal),
+        run(diagnostic, { timeout: 15000, signal: exec.signal }),
       ])
-      let brightValue
-      let brightMode
-      for (const line of brightness.stdout.split(/\r?\n/)) {
-        const t = line.trim()
-        if (brightValue === undefined && /^\d+$/.test(t)) brightValue = Number(t)
-        const mm = t.match(/^MODE=(\d+)$/)
-        if (mm) brightMode = Number(mm[1])
-      }
-      const wake = screen.stdout.match(/mWakefulness=(\w+)/)
-      const lock = screen.stdout.match(/mDreamingLockscreen=(\w+)/)
-      const routes = []
-      let cellular
-      let internet
-      for (const line of network.stdout.split(/\r?\n/)) {
-        const t = line.trim()
-        const cell = t.match(/^CELL=(.*)$/)
-        const net = t.match(/^internet=(.*)$/)
-        if (cell) cellular = cell[1]
-        if (net) internet = net[1]
-        if (t && !cell && !net) routes.push(t)
-      }
+      const text = system.ok ? system.stdout : ''
+      const info = batteryRes.ok ? tryJson(batteryRes.stdout) : undefined
+      const battery = Number.isFinite(info?.percentage) ? info : readBattery(text)
+      const volume = volumeRes.ok ? tryJson(volumeRes.stdout) : undefined
+      const wakefulness = text.match(/mWakefulness=(\w+)/)?.[1]
+      const dreamingLockscreen = text.match(/mDreamingLockscreen=(\w+)/)?.[1]
+      const routes = text.match(/^default .+$/gm) ?? []
+      const cellular = text.match(/^CELL=(.*)$/m)?.[1]
+      const available = [battery, volume, brightness.value, wakefulness, cellular || routes[0]]
+      const error = system.stderr.trim().slice(-500) || '系统未提供该信息。'
       return {
-        ok: true,
-        battery: tryJson(battery.stdout) ?? { raw: battery.stdout.trim(), error: battery.stderr.trim() || undefined },
-        brightness: brightValue !== undefined ? { value: brightValue, mode: brightMode ?? null } : { error: (brightness.stderr || brightness.stdout || 'unavailable').trim() },
-        volume: tryJson(volume.stdout) ?? { raw: volume.stdout.trim(), error: volume.stderr.trim() || undefined },
-        screen: { wakefulness: wake ? wake[1] : null, dreamingLockscreen: lock ? lock[1] : null, error: screen.stderr.trim() || undefined },
-        network: { routes, cellular: cellular ?? null, internet: internet ?? 'unknown', error: network.stderr.trim() || undefined },
+        ok: available.some(value => value != null),
+        partial: available.some(value => value == null),
+        battery: battery ?? { error: batteryRes.stderr.trim() || error },
+        brightness,
+        volume: volume ?? { error: volumeRes.stderr.trim() || '请检查 Termux:API。' },
+        screen: { wakefulness, dreamingLockscreen, error: wakefulness ? undefined : error },
+        network: { routes, cellular, internet: 'unknown', error: routes.length || cellular ? undefined : error },
       }
     },
   }))
@@ -526,7 +610,7 @@ export function apply(ctx) {
     async execute(args, exec) {
       const res = await termux('termux-sensor -l', 15000, exec.signal)
       const parsed = tryJson(res.stdout)
-      if (res.ok && parsed !== undefined && Array.isArray(parsed.sensors)) {
+      if (res.ok && Array.isArray(parsed?.sensors)) {
         return { ok: true, count: parsed.sensors.length, sensors: parsed.sensors }
       }
       const lines = res.stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
@@ -576,7 +660,8 @@ export function apply(ctx) {
     timeoutMs: 90000,
     async execute(args, exec) {
       const name = args.filename ?? 'photo-' + Date.now() + '.jpg'
-      const path = MEDIA_DIR + '/' + name
+      const path = mediaPath(name, /\.jpe?g$/i)
+      if (!path) return { ok: false, error: '请输入 JPG 文件名，不含路径。' }
       const mkdir = 'mkdir -p ' + shq(MEDIA_DIR)
       let res = await termux(mkdir + ' && termux-camera-photo -c 0 ' + shq(path), 30000, exec.signal)
       if (!res.ok) {
@@ -604,7 +689,8 @@ export function apply(ctx) {
     async execute(args, exec) {
       const sec = clampInt(args.seconds, 1, 60, 5)
       const name = args.filename ?? 'rec-' + Date.now() + '.m4a'
-      const path = MEDIA_DIR + '/' + name
+      const path = mediaPath(name, /\.m4a$/i)
+      if (!path) return { ok: false, error: '请输入 M4A 文件名，不含路径。' }
       const base = 'mkdir -p ' + shq(MEDIA_DIR) + ' && termux-microphone-record -f ' + shq(path) + ' -l ' + sec
       let cmd = 'mkdir -p ' + shq(MEDIA_DIR) + ' && termux-microphone-record -e aac -f ' + shq(path) + ' -l ' + sec
       let res = await termux(cmd, sec * 1000 + 20000, exec.signal)
@@ -673,7 +759,7 @@ export function apply(ctx) {
       level: { type: 'integer', description: 'Volume level to set (requires stream).' },
     },
     output: { schema: { type: 'json' }, render: renderJson },
-    timeoutMs: 20000,
+    timeoutMs: 35000,
     async execute(args, exec) {
       if (args.level !== undefined && args.stream === undefined) return { ok: false, error: 'stream is required when setting a level' }
       const pick = (volumes) => {
@@ -688,13 +774,10 @@ export function apply(ctx) {
       if (args.stream !== undefined && args.level !== undefined) {
         const setRes = await termux('termux-volume ' + args.stream + ' ' + args.level, 15000, exec.signal)
         if (!setRes.ok) return { ok: false, stream: args.stream, level: args.level, error: (setRes.stderr + setRes.stdout).trim().slice(-1000) || 'termux-volume set failed' }
-        const readRes = await termux('termux-volume', 15000, exec.signal)
-        const volumes = tryJson(readRes.stdout) ?? readRes.stdout.trim()
-        return { ok: true, stream: args.stream, level: args.level, volumes: pick(volumes) }
       }
       const res = await termux('termux-volume', 15000, exec.signal)
-      const volumes = tryJson(res.stdout) ?? res.stdout.trim()
-      return res.ok
+      const volumes = tryJson(res.stdout)
+      return res.ok && volumes != null
         ? { ok: true, stream: args.stream ?? null, level: args.level ?? null, volumes: pick(volumes) }
         : { ok: false, error: (res.stderr + res.stdout).trim().slice(-1000) || 'termux-volume failed' }
     },
@@ -718,7 +801,7 @@ export function apply(ctx) {
       const alt = pref === 'gps' ? 'network' : 'gps'
       const validFix = (res) => {
         const info = tryJson(res.stdout)
-        return res.ok && info !== undefined && info.latitude !== undefined && info.longitude !== undefined ? info : undefined
+        return res.ok && Number.isFinite(info?.latitude) && Number.isFinite(info.longitude) ? info : undefined
       }
       const toResult = (res, provider, source) => {
         const info = validFix(res)
@@ -772,18 +855,8 @@ export function apply(ctx) {
     timeoutMs: 30000,
     async execute(args, exec) {
       if (args.level === undefined) {
-        const res = await run('/system/bin/settings get system screen_brightness; echo MODE=$(/system/bin/settings get system screen_brightness_mode)', { timeout: 10000, signal: exec.signal })
-        const lines = res.stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-        let value
-        let mode
-        for (const line of lines) {
-          if (value === undefined && /^\d+$/.test(line)) value = Number(line)
-          const mm = line.match(/^MODE=(\d+)$/)
-          if (mm) mode = Number(mm[1])
-        }
-        return res.ok
-          ? { ok: true, brightness: value ?? null, mode: mode ?? null }
-          : { ok: false, error: (res.stderr || 'settings get failed').trim() }
+        const data = await readBrightness(exec.signal)
+        return data.error ? { ok: false, error: data.error } : { ok: true, brightness: data.value, mode: data.mode }
       }
       const level = Math.round(args.level)
       if (!Number.isFinite(level) || level < 0 || level > 255) return { ok: false, error: 'level must be an integer between 0 and 255' }
@@ -821,19 +894,13 @@ export function apply(ctx) {
 
   register(defineTool({
     name: 'android_screen_off',
-    description:
-      'Turn the screen off by pressing the power key through the root/Shizuku input channel. Only presses POWER while the screen is awake, '
-      + 'so it never accidentally wakes a sleeping phone. Works on both rooted and Shizuku devices.',
+    description: 'Send the SLEEP key through Shizuku or su. Unlike POWER, it cannot wake an already sleeping phone.',
     parameters: {},
     output: { schema: { type: 'json' }, render: renderJson },
-    timeoutMs: 20000,
+    timeoutMs: 15000,
     async execute(args, exec) {
-      const state = await run("dumpsys power 2>/dev/null | grep -m1 -o 'mWakefulness=[A-Za-z]*'", { timeout: 10000, signal: exec.signal })
-      if (state.stdout.includes('Awake')) {
-        const res = await run('input keyevent KEYCODE_POWER', { timeout: 10000, signal: exec.signal })
-        return { ok: res.ok, pressed: true, error: res.ok ? undefined : res.stderr.trim() }
-      }
-      return { ok: true, pressed: false, note: 'screen already off/dozing' }
+      const res = await runInput('input keyevent KEYCODE_SLEEP', { timeout: 10000, signal: exec.signal })
+      return { ok: res.ok, pressed: res.ok, error: res.ok ? undefined : res.stderr.trim() }
     },
   }))
 
@@ -902,12 +969,12 @@ export function apply(ctx) {
       if (args.hint !== undefined) cmd += ' -i ' + shq(args.hint)
       const res = await termux(cmd, timeout + 10000, exec.signal)
       const parsed = tryJson(res.stdout)
-      if (res.ok && parsed !== undefined) {
-        if (parsed.code === -1) {
+      if (res.ok && typeof parsed?.text === 'string') {
+        if (parsed.code !== 0) {
           return { ok: false, answered: false, dismissed: true, answer: parsed.text ?? 'dismissed', error: undefined }
         }
-        const answer = typeof parsed.text === 'string' ? parsed.text : JSON.stringify(parsed)
-        return { ok: true, answered: true, answer, code: parsed.code }
+        const confirmed = /^(yes|ok|是|确定)$/i.test(parsed.text.trim())
+        return { ok: true, answered: true, confirmed, answer: parsed.text, code: parsed.code }
       }
       return { ok: false, answered: false, error: (res.stderr + ' ' + res.stdout).trim().slice(-1000) || 'dialog dismissed or failed' }
     },
