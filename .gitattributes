@@ -3,3 +3,4 @@
 *.mjs text eol=lf
 *.js text eol=lf
 scripts/payload.txt text eol=lf
+scripts/pnpm text eol=lf

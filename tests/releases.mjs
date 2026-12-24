@@ -165,3 +165,17 @@ test('a switch needs a valid idle session list', async () => {
   await assert.rejects(ensureIdle(async () => null), /无法确认/)
   await ensureIdle(async () => ({items:[{running:false}]}))
 })
+
+test('a plugin restart cannot take over an unrelated or missing host', async t => {
+  const f = await fixture(t)
+  const log = join(f.base, 'web.log')
+  await writeFile(log, 'keep this host log')
+  for (const pid of [process.pid, 0]) {
+    await writeFile(join(f.base, 'pid'), String(pid))
+    const result = f.run('restart')
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /未找到受管服务/)
+    assert.equal(await readFile(log, 'utf8'), 'keep this host log')
+    await f.saved()
+  }
+})

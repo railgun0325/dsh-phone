@@ -1,6 +1,8 @@
 package com.dsh.phone.common;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -12,9 +14,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -47,6 +51,9 @@ import static com.dsh.phone.common.Ui.dp;
 public class WebActivity extends Activity {
     private String authority, homeUrl;
     private static final int REQ_FILE_CHOOSER = 4701;
+    private static final int REQ_MICROPHONE = 4702;
+    private PermissionRequest microphone;
+    private boolean permissionDialog;
     private static final int MAX_RETRIES = 6;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
@@ -56,14 +63,20 @@ public class WebActivity extends Activity {
     private long lastRecovery;
     private int foreground;
     private void launchPhone(boolean management) {
+        launchPhone(management, false);
+    }
+
+    private void launchPhone(boolean management, boolean confirmRestart) {
         Intent i = getPackageManager().getLaunchIntentForPackage(getPackageName());
         if (i == null) return;
         startActivity(new Intent().setComponent(i.getComponent())
-            .putExtra("manage", management).putExtra("fromWeb", true));
+            .putExtra("manage", management).putExtra("fromWeb", true)
+            .putExtra("confirmRestart", confirmRestart));
     }
 
     @Override protected void onStop() {
         stopped = true;
+        cancelMicrophone();
         reconnectPending = false;
         ++foreground;
         super.onStop();
@@ -158,7 +171,7 @@ public class WebActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new LocalClient());
-        web.setWebChromeClient(new AttachmentPicker());
+        web.setWebChromeClient(new PhoneChromeClient());
         frame.addView(web);
 
         notice = Ui.vbox(this, 24);
@@ -206,6 +219,7 @@ public class WebActivity extends Activity {
         }
         handlingBack = false;
         loading = false;
+        cancelMicrophone();
         web.stopLoading();
         handler.removeCallbacksAndMessages(null);
         retries = 0;
@@ -318,6 +332,10 @@ public class WebActivity extends Activity {
     }
 
     private final class LocalClient extends WebViewClient {
+        @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+            cancelMicrophone();
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
@@ -325,6 +343,7 @@ public class WebActivity extends Activity {
             if ("dsh-phone".equals(uri.getScheme()) && request.hasGesture()
                     && view.getUrl() != null && local(Uri.parse(view.getUrl()))) {
                 if ("dsh-phone://manage".equals(uri.toString())) launchPhone(true);
+                else if ("dsh-phone://restart".equals(uri.toString())) launchPhone(true, true);
                 else if ("dsh-phone://refresh".equals(uri.toString())) view.post(WebActivity.this::restart);
                 return true;
             }
@@ -387,7 +406,74 @@ public class WebActivity extends Activity {
         }
     }
 
-    private final class AttachmentPicker extends WebChromeClient {
+    // WebView permission and the Android runtime permission are separate.
+    // Only the current app's loopback origin can request microphone input.
+    private boolean microphoneAllowed(PermissionRequest request) {
+        String[] resources = request.getResources();
+        return !stopped && !isFinishing() && !isDestroyed() && !loading
+            && web != null && web.getUrl() != null && local(Uri.parse(web.getUrl()))
+            && notice.getVisibility() != View.VISIBLE && local(request.getOrigin())
+            && resources.length == 1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0]);
+    }
+
+    private void cancelMicrophone() {
+        PermissionRequest request = microphone;
+        microphone = null;
+        if (request != null) request.deny();
+    }
+
+    private void answerMicrophone() {
+        PermissionRequest request = microphone;
+        microphone = null;
+        if (request == null) return;
+        if (!microphoneAllowed(request)) {
+            request.deny();
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+        } else {
+            request.deny();
+            new AlertDialog.Builder(this)
+                .setTitle("需要麦克风权限")
+                .setMessage("语音输入需要允许本应用使用麦克风。在应用信息的权限管理中开启后，再点一次语音输入。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("打开应用信息", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", getPackageName(), null)));
+                    } catch (RuntimeException ignored) {
+                        Toast.makeText(this, "请在系统设置中打开本应用的麦克风权限", Toast.LENGTH_LONG).show();
+                    }
+                }).show();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != REQ_MICROPHONE) return;
+        permissionDialog = false;
+        if (results.length == 0) cancelMicrophone();
+        else answerMicrophone();
+    }
+
+    private final class PhoneChromeClient extends WebChromeClient {
+        @Override public void onPermissionRequest(PermissionRequest request) {
+            if (permissionDialog || microphone != null || !hasWindowFocus() || !microphoneAllowed(request)) {
+                request.deny();
+                return;
+            }
+            microphone = request;
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                answerMicrophone();
+                return;
+            }
+            permissionDialog = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MICROPHONE);
+        }
+
+        @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (microphone == request) microphone = null;
+        }
+
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (fileCallback != null || view.getUrl() == null || !local(Uri.parse(view.getUrl()))) return false;
@@ -457,6 +543,7 @@ public class WebActivity extends Activity {
     @Override public void onBackPressed() { back(); }
 
     private void releaseWebView() {
+        cancelMicrophone();
         if (fileCallback != null) {
             fileCallback.onReceiveValue(null);
             fileCallback = null;

@@ -11,7 +11,7 @@ for f in scripts/*.mjs tools/*.mjs tools/phone-probes/*.mjs plugin/*.js plugin/l
   [ -f "$f" ] || continue
   node --check "$f" >/dev/null 2>&1 || { note FAIL "syntax: $f"; fail=1; }
 done
-for f in scripts/*.sh tools/*.sh tools/phone-probes/*.sh; do
+for f in scripts/*.sh scripts/pnpm tools/*.sh tools/phone-probes/*.sh; do
   [ -f "$f" ] || continue
   bash -n "$f" 2>/dev/null || { note FAIL "syntax: $f"; fail=1; }
 done
@@ -61,7 +61,7 @@ done
 for build in tools/build-apk.sh app/root/build-apk.ps1 app/shizuku/build-apk.ps1; do
   grep -q 'payload.txt' "$build" || { note FAIL "$build ignores payload.txt"; fail=1; }
 done
-for f in phone.sh manager.mjs android-runtime.mjs host-api.mjs verify-turn.mjs cordis.patch.yml; do
+for f in phone.sh pnpm manager.mjs android-runtime.mjs android-plugins.mjs host-api.mjs verify-turn.mjs cordis.patch.yml; do
   echo "$payload" | grep -Fxq "$f" || { note FAIL "missing payload $f"; fail=1; }
 done
 [ "$fail" = 0 ] && note ok "payload complete"

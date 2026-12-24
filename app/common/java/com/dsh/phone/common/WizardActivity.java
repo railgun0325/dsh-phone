@@ -30,7 +30,7 @@ public abstract class WizardActivity extends Activity {
     protected TextView logView;
     protected EditText keyInput;
     protected Button deployBtn;
-    private Button open, check, update, rollback, showLog;
+    private Button open, check, update, restart, rollback, showLog;
     private ProgressBar progress;
     private LinearLayout maintenance;
     private final StringBuilder logBuf = new StringBuilder();
@@ -44,6 +44,7 @@ public abstract class WizardActivity extends Activity {
     protected abstract Class<?> shellActivityClass();
     protected abstract void doDeploy(String apiKey) throws Exception;
     protected abstract void resumeDsh() throws Exception;
+    protected abstract void restartDsh() throws Exception;
     protected abstract void rollbackCore() throws Exception;
 
     /** Maintenance always runs off the main thread. */
@@ -102,6 +103,23 @@ public abstract class WizardActivity extends Activity {
             return;
         }
         showSettings();
+        if (isDeployed() && fromWeb && getIntent().getBooleanExtra("confirmRestart", false)) {
+            confirmRestart(true);
+        }
+    }
+
+    // MainActivity is a public launcher. An Intent can open the question
+    // but only a tap in the native dialog can authorize a service restart.
+    private void confirmRestart(boolean fromMarket) {
+        new AlertDialog.Builder(this)
+            .setTitle("重启 DSH 以加载插件？")
+            .setMessage("保留当前核心、会话和密钥。有任务正在运行时将取消重启。")
+            .setNegativeButton("取消", (d, w) -> { if (fromMarket) openShell(); })
+            .setOnCancelListener(d -> { if (fromMarket) openShell(); })
+            .setPositiveButton("重启", (d, w) -> runTask("重启 DSH", true, () -> {
+                restartDsh();
+                return "已重启 DSH";
+            })).show();
     }
 
     private void showConnection() {
@@ -209,7 +227,13 @@ public abstract class WizardActivity extends Activity {
                 prefs().edit().putString("client-version", clientBuild()).apply();
                 return "已回退，可打开 DSH";
             })).show());
-        maintenance.addView(rollback, lp(8));
+        restart = Ui.button(this, "重启 DSH", false);
+        restart.setOnClickListener(v -> confirmRestart(false));
+        LinearLayout service = Ui.row(this);
+        service.addView(restart, Ui.weight());
+        service.addView(new View(this), dp(this, 10), 1);
+        service.addView(rollback, Ui.weight());
+        maintenance.addView(service, lp(8));
 
         Button configure = Ui.button(this, "密钥与部署", false);
         configure.setVisibility(isDeployed() ? View.VISIBLE : View.GONE);
@@ -322,7 +346,7 @@ public abstract class WizardActivity extends Activity {
         maintenance.setVisibility(isDeployed() ? View.VISIBLE : View.GONE);
         keyInput.setHint(requiresApiKey() ? "粘贴 sk- 开头的密钥" : "留空沿用 Termux 中的密钥");
         deployBtn.setText(isDeployed() ? "重新部署" : "一键部署");
-        for (View control : new View[]{deployBtn, keyInput, open, check, update, rollback}) {
+        for (View control : new View[]{deployBtn, keyInput, open, check, update, restart, rollback}) {
             control.setEnabled(!busy);
             control.setAlpha(busy ? .5f : 1f);
         }

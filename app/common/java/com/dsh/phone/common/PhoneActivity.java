@@ -35,6 +35,10 @@ public abstract class PhoneActivity extends WizardActivity {
         prepareChannel(false);
         capture(runManager(BASE + "/current", "resume", null, 150000));
     }
+    @Override protected void restartDsh() throws Exception {
+        prepareChannel(false);
+        capture(runManager(BASE + "/current", "restart", null, 150000));
+    }
     @Override protected void rollbackCore() throws Exception {
         prepareChannel(false);
         capture(runManager(BASE + "/current", "rollback", null, 300000));

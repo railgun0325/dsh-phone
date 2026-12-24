@@ -30,6 +30,8 @@ After setup, a cold launch opens the composer. Back dismisses the active keyboar
 
 ## Updates and data
 
+- Starting in 0.4.1, enable voice input in Plugins and tap the microphone in the composer. Grant microphone access to the installed DSH Phone app. With DeepSeek selected, stopping the recording sends audio for online transcription. Tap × to cancel. Review the draft before sending it.
+- The [plugin guide](docs/INSTALL.md#语音输入和插件) covers the market, memory and context statistics. Android and desktop use separate profiles. Install trusted plugins only. Desktop binaries and OS integrations may be unavailable in Termux.
 - Upgrades from 0.3.x reuse the existing core and attempt to sync phone tools on launch. From 0.2.x, run setup once. The old profile in `~/.dsh` stays in place. Sessions are not imported automatically.
 - The managed profile lives in `~/.dsh-phone/data`. All current builds use the same Termux installation and key. Choose one to manage the service. Do not clear Termux data to fix a signature conflict.
 - The host runs on your phone. Model requests require a connection and can incur fees. Mobile data works while Shizuku stays active. After reboot, start Shizuku again. Some Android builds may suspend Termux when locked.

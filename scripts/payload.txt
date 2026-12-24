@@ -4,3 +4,5 @@ android-runtime.mjs
 host-api.mjs
 verify-turn.mjs
 cordis.patch.yml
+android-plugins.mjs
+pnpm

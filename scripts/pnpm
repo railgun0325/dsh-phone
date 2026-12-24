@@ -1,0 +1,25 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# DSH's plugin manager launches "pnpm" directly. Android has no /usr/bin/env
+# for the npm package's shebang. Keep the tool out of the user's global prefix.
+set -euo pipefail
+umask 077
+version=10.32.1
+tools="$HOME/.dsh-phone/tools"
+dir="$tools/pnpm-$version"
+entry="$dir/node_modules/pnpm/bin/pnpm.cjs"
+if [[ ! -s "$entry" ]]; then
+  mkdir -p "$tools"
+  (
+    flock -w 60 9 || { echo '插件管理器正在准备，请稍后再试' >&2; exit 1; }
+    if [[ ! -s "$entry" ]]; then
+      stage=$(mktemp -d "$tools/.pnpm.XXXXXXXX")
+      trap 'rm -rf -- "$stage"' EXIT
+      npm install --prefix "$stage" --registry=https://registry.npmjs.org/ --ignore-scripts \
+        --no-audit --no-fund --save-exact --fetch-retries=1 --fetch-timeout=30000 \
+        "pnpm@$version" </dev/null >&2
+      [[ $(node "$stage/node_modules/pnpm/bin/pnpm.cjs" --version) == "$version" ]]
+      mv -T "$stage" "$dir"
+    fi
+  ) 9>"$tools/.pnpm.lock"
+fi
+exec node "$entry" "$@"

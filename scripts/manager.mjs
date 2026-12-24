@@ -90,9 +90,19 @@ function launch(release, home, port, log, key, patch = join(release,'cordis.patc
     DSH_PHONE_BRIDGE_PORT:read(join(release, 'bridge-port')), NODE_OPTIONS:'--dns-result-order=ipv4first',
     DEEPSEEK_API_KEY:key
   }
+  const preload = join(release, 'android-plugins.mjs')
+  const options = ['--expose-internals']
+  if (process.platform === 'android' && existsSync(preload)) {
+    options.push('--import', pathToFileURL(preload).href)
+    const bin = join(release, 'bin')
+    const wrapper = join(release, 'pnpm')
+    chmodSync(wrapper, 0o700)
+    replaceLink(join(bin, 'pnpm'), wrapper)
+    env.PATH = bin + ':' + process.env.PATH
+  }
   const fd = openSync(log, 'w', 0o600)
   try {
-    const child = spawn(process.execPath, ['--expose-internals',
+    const child = spawn(process.execPath, [...options,
       join(release, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), 'web',
       '--patch', patch, '--host', '127.0.0.1',
       '--port', String(port), '--no-open'], {
@@ -237,7 +247,7 @@ export async function main(action, mode, release) {
   const old = target(current)
   const installed = old && versionAt(old)
   const oldKey = read(keyFile)
-  if (mode === 'shizuku' && old && ['resume','rollback','check'].includes(action) &&
+  if (mode === 'shizuku' && old && ['resume','restart','rollback','check'].includes(action) &&
       process.argv[4] && process.argv[4] !== read(join(old, 'bridge-port'))) {
     throw Error('当前运行环境属于其他版本，请用当前应用重新部署')
   }
@@ -246,10 +256,19 @@ export async function main(action, mode, release) {
     console.log('已安装 ' + (installed || '无') + ' · npm 最新 ' + latest)
     return
   }
-  if (action === 'resume' || action === 'boot') {
+  if (action === 'resume' || action === 'restart' || action === 'boot') {
     if (!old || (mode && read(join(old,'mode')) !== mode)) throw Error('请先用当前版本重新部署')
-    if (action === 'resume' && mode === 'shizuku') {
+    if (action !== 'boot' && mode === 'shizuku') {
       await verifyBridge(read(join(old, 'bridge-token')), read(join(old, 'bridge-port')))
+    }
+    // A market-owned replacement would leave our pid and login pointing
+    // at the retired process. Restart the same release under the app lock.
+    if (action === 'restart') {
+      const pid = await idlePid(old)
+      if (!pid) throw Error('未找到受管服务，请先重新连接')
+      await stop(pid)
+      output(await start(old, oldKey))
+      return
     }
     if (managedPid(old)) {
       const port = webPort(old)

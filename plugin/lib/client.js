@@ -13,6 +13,10 @@ window.__ModuleLoader__.load({
         [data-composer-card] [data-input-scroll] {
           overscroll-behavior-y: contain;
         }
+        [data-voice-activity="feedback"] [role="status"] {
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
         [data-conversation-content] [data-composer-dock] {
           overflow-x: auto;
           scrollbar-width: none;
@@ -29,6 +33,16 @@ window.__ModuleLoader__.load({
         [data-composer-card] button {
           touch-action: manipulation;
         }
+        /* Keep the floating diagnostics launcher off Send and the console. */
+        body:has([data-conversation-content][data-content-phase="active"])
+        [data-plugin="@deepseek-ai/dsh-experimental-inspector"] button[aria-haspopup="menu"] {
+          top: 52px;
+          bottom: auto;
+        }
+        body:has([data-inspector-panel]:not([hidden]))
+        [data-plugin="@deepseek-ai/dsh-experimental-inspector"] button[aria-haspopup="menu"] {
+          display: none;
+        }
       }
     `;
 
@@ -37,6 +51,8 @@ window.__ModuleLoader__.load({
         !el.closest('[hidden], [inert], [aria-hidden="true"]') && el.getClientRects().length
       );
     }
+
+    const home = '[data-conversation-content][data-content-phase="hero"], [data-conversation-variant="hero"]';
 
     function onBack(ctx, event) {
       // Sending Escape outside an overlay can cancel a running turn.
@@ -55,17 +71,24 @@ window.__ModuleLoader__.load({
         return;
       }
       const right = visible('[data-sidebar-right-open] [data-sidebar-right-toggle]')[0];
+      // DSH puts Cancel first, immediately before the waveform or status.
+      // Never fall through to Stop, which submits the recording for ASR.
+      const cancelVoice = visible('[data-voice-activity] > button:first-child:has([data-icon="dsw-icon-close-outline-regular"])')[0];
+      const closeInspector = visible('[data-inspector-panel]:not([hidden]) header button[aria-label]:not([role="tab"])')[0];
       const tabs = visible('[data-conversation-tabs] [role="tab"]');
       if (right) {
         event.preventDefault();
         right.click();
+      } else if (cancelVoice || closeInspector) {
+        event.preventDefault();
+        (cancelVoice || closeInspector).click();
       } else if (ctx.layout.panelInfo?.getSnapshot().activePanelId != null) {
         event.preventDefault();
         ctx.layout.selectPanel(null);
       } else if (tabs.length && tabs[0].getAttribute('aria-selected') === 'false') {
         event.preventDefault();
         tabs[0].click();
-      } else if (tabs.length && !visible('[data-conversation-variant="hero"]').length) {
+      } else if (tabs.length && !visible(home).length) {
         event.preventDefault();
         ctx.get('uiWorkspace').startSession();
       }
@@ -108,7 +131,7 @@ window.__ModuleLoader__.load({
         clearTimeout(timeout);
       }
       function check() {
-        if (visible('[data-conversation-variant="hero"]').length) {
+        if (visible(home).length) {
           stop();
         } else if (visible('[data-conversation-tabs]').length) {
           stop();
@@ -127,6 +150,12 @@ window.__ModuleLoader__.load({
         }, props => PhoneActions(props, ctx)));
       }
       ctx.effect(() => {
+        // dshmarket delegates restart to its host shell when present. Its
+        // standalone relaunch loses the app's process and login tracking.
+        const host = { restart: () => window.location.assign('dsh-phone://restart') };
+        if (/; wv\)/.test(navigator.userAgent) && window.__dshHostShell == null) {
+          window.__dshHostShell = host;
+        }
         const style = document.createElement('style');
         style.dataset.plugin = 'dsh-android-control';
         style.textContent = css;
@@ -135,6 +164,7 @@ window.__ModuleLoader__.load({
         const back = event => onBack(ctx, event);
         window.addEventListener('dsh-phone:back', back);
         return () => {
+          if (window.__dshHostShell === host) delete window.__dshHostShell;
           stop();
           style.remove();
           window.removeEventListener('dsh-phone:back', back);
