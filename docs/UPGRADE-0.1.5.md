@@ -1,3 +1,5 @@
+> **历史资料** · 当前版本请使用[安装指南](INSTALL.md)和[故障排查](TROUBLESHOOTING.md)。下文保留旧版本记录。
+
 # 升级到 DSH 0.1.5（13 Pro 实操手册）
 
 0.1.0-rc.6 → 0.1.5-rc.2 在小米 13 Pro（Android 14 / Termux / Magisk）上已验证可以完整跑通：

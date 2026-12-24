@@ -1,3 +1,5 @@
+> **历史资料** · 当前版本请使用[安装指南](INSTALL.md)和[故障排查](TROUBLESHOOTING.md)。下文保留旧版本记录。
+
 > 本文记录 0.3 以前的项目状态。当前用法见 [README](../README.md) 和 [架构说明](ARCHITECTURE.md)。
 
 # DSH Phone 项目总结（截至 2026-08-15）

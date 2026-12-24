@@ -1,21 +1,12 @@
-# DSH Phone 0.3 安装与升级
+# 安装与升级 · DSH Phone 0.4
+
+[下载三个版本及校验文件](https://github.com/railgun0325/dsh-phone/releases/tag/v0.4.0) · [升级已有安装](#升级已有安装) · [故障排查](TROUBLESHOOTING.md)
 
 ## 先选对包
 
 - 未 Root 的 ARM64 主力机优先用 Shizuku 版。已有旧版且签名不同，用文件名带 `shizuku-preview` 的预览版，桌面名称为「DSH Phone 预览」。
-- 相同包名和签名才可以覆盖安装。遇到「签名不一致」请保留旧版及 Termux 数据。并排安装只隔离 Android 应用和服务端口，Termux、系统权限状态、API Key 和 0.3 运行目录会共用。
+- 相同包名和签名才可以覆盖安装。遇到「签名不一致」请保留旧版及 Termux 数据。并排安装只隔离 Android 应用和服务端口，Termux、系统权限状态、API Key 和当前运行目录会共用。
 - 仅在已配置 su 的手机上选择 Root 版。应用安装组件需要超级用户权限。Termux 发起系统操作时也可能触发独立的 su 授权。
-
-## 用 Installer X 更新小米 17 Pro
-
-这台手机后续使用 Installer X Revived 安装 DSH Phone。脚本显式指定安装活动，不更改系统默认应用，也不会回退到系统安装器。Mac 需配置 Android SDK、JDK 和 adb。第一行只检查 APK 签名及 Installer X 可用性，第二行传输 APK 并打开 Installer X。
-
-```bash
-bash tools/install-installerx.sh --check "$serial" out-release/dsh-phone-shizuku-preview-v0.3.4.apk
-bash tools/install-installerx.sh "$serial" out-release/dsh-phone-shizuku-preview-v0.3.4.apk
-```
-
-将 `serial` 设为 `adb devices` 中已配对手机的序列号。在 Installer X 内确认安装，核对安装后的程序版本。脚本不会修改 Installer X 的权限设置。
 
 ## 免 Root 安装
 
@@ -28,27 +19,49 @@ bash tools/install-installerx.sh "$serial" out-release/dsh-phone-shizuku-preview
 
 如果已配对的电脑可用，Shizuku 旧版启动脚本遇到库加载失败时，可以使用 `bash tools/start-shizuku.sh <adb-serial>`。它只在已授权的设备上调用已安装版本的启动器并检查进程。无需将配对码写入文件。
 
-## 从 0.3.0 更新
+## Root 安装
 
-从旧版同签名覆盖安装后，在管理页点一次「重新部署」，让 Termux 收到手机模式、侧栏入口和工作区配置。密钥可留空。保留原来的密钥和会话。新用户首次打开时，默认工作区位于 Termux 私有的 `~/Documents/deepseek-harness/default-workspace`，无需授权访问共享存储。已有工作区不会被替换。
+确认设备已经有可用的 su。安装 Root 版，打开 Termux 完成初始化，再进入 DSH Phone 的首次设置。填写密钥，点「一键部署」，按需确认超级用户授权。Termux 本身仍以应用身份运行 DSH。若设备未配置 su，请使用 Shizuku 版。
 
-## 从 0.2 升级
+## 升级已有安装
 
-先结束正在进行的任务。同签名覆盖安装后执行一次「重新部署」。预览版独立安装后点「一键部署」。新版本会沿用已有密钥，在单独的 `~/.dsh-phone/data` 初始化个人资料，不会自动导入 `~/.dsh` 的历史会话、插件或预设。换新密钥会影响后续使用同一个密钥文件的程序。
+先等正在执行的任务结束。覆盖安装前可用 Termux 备份工作区和配置，妥善保管含密钥的文件。安装新 APK 后，根据来源选择对应步骤。
+
+| 当前安装 | 下一步 |
+| --- | --- |
+| 0.3.x 或更新版本 | 沿用同一款 APK。首次打开时同步内置工具并试启动，保留已安装的核心版本。若提示沿用已有服务，等空闲后再启动，或从「手机管理 → 密钥与部署」手动重新部署。 |
+| 0.2.x | 完成首次设置，进入独立的 `~/.dsh-phone/data`。保留原来的 `~/.dsh`，不会自动导入旧会话、插件和预设。 |
+| 旧签名与新包不一致 | 请勿为此删除 Termux。可选择独立包名的 Shizuku 并行版并单独授权。 |
+| 切换 Root、Shizuku 或并行版 | 请在目标应用中部署一次。所有版本共用 `~/.dsh-phone/current` 和 `~/.dsh-api-key`，不要同时维护。 |
+
+已有密钥时输入框留空即可。默认工作区位于 `~/Documents/deepseek-harness/default-workspace`，属于 Termux 私有存储。需要更换密钥时填入新值后点「重新部署」，成功切换后才写入。
 
 标准版使用 3080 端口。旧服务仍占用端口时，请从原启动入口正常停止它，或使用预览版的 3081 端口。预览版保留旧开机脚本。标准版在 Termux:Boot 可用时会创建或更新本项目的启动脚本，需打开一次 Termux:Boot。开机后 Shizuku 授权和后台运行仍由系统管理。
 
 ## 核心维护
 
+从左侧栏底部打开「手机管理」。横屏若只显示一列图标，先展开侧栏。系统返回手势或左上角箭头可回到原对话。
+
 | 操作 | 何时使用 | 影响 |
 |---|---|---|
-| 打开 DSH | 重启、返回管理页或连接中断 | 重新检查服务和插件，必要时启动 |
+| 重新连接 / 打开 DSH | 重启、返回管理页或连接中断 | 重新检查服务和插件，必要时启动 |
 | 检查更新 | 比较已安装版本和 npm 的 latest 标签 | 不切换版本 |
-| 更新核心 | 获取上游 DSH 的新版本 | 试启动成功后重启服务，可能打断当前任务 |
+| 更新核心 | 获取上游 DSH 的新版本 | 先试启动，检测到正在运行的会话时会暂停切换 |
 | 回退到上一版 | 更新后遇到兼容问题 | 切换到前一份程序和插件，保留数据及当前密钥 |
-| 重新部署 | 更换密钥、更新 APK 后同步脚本或修复授权 | 保留当前核心版本，重新部署随包插件和脚本 |
+| 密钥与部署 → 重新部署 | 更换密钥、更新 APK 后同步脚本或修复授权 | 保留当前核心版本，重新部署随包插件和脚本 |
 
 上游 latest 可能是候选版。新版本未通过兼容检查时，查看「运行记录」及[排障手册](TROUBLESHOOTING.md)。如果新版改变了数据格式，回退程序无法撤销该变化。应用的界面、原生桥和兼容补丁仍通过 APK 更新。
+
+## 用 Installer X 更新小米 17 Pro
+
+已安装 Installer X Revived 且电脑已配对时，可用以下命令指定安装器。脚本显式指定安装活动，不更改系统默认应用，也不会回退到系统安装器。Mac 需配置 Android SDK、JDK 和 adb。第一行只检查 APK 签名及 Installer X 可用性，第二行传输 APK 并打开 Installer X。
+
+```bash
+bash tools/install-installerx.sh --check "$serial" out-release/dsh-phone-shizuku-preview-v0.4.0.apk
+bash tools/install-installerx.sh "$serial" out-release/dsh-phone-shizuku-preview-v0.4.0.apk
+```
+
+将 `serial` 设为 `adb devices` 中已配对手机的序列号。在 Installer X 内确认安装，核对安装后的程序版本。脚本不会修改 Installer X 的权限设置。
 
 ## 验证
 

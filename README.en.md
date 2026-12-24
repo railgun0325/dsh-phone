@@ -1,31 +1,38 @@
 # DSH Phone
 
-[中文说明](README.md) · [Install and upgrade](docs/INSTALL.md) · [Tool reference](plugin/README.md) · [Compatibility checks](docs/ANDROID-GATES.md)
+Run [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) on an Android phone. The assistant can inspect a screen, navigate apps and check what changed. Shizuku supports phones without root. A separate build supports devices with su.
 
-Run [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) in Termux and open its authenticated local UI in an Android WebView. The companion plugin provides 28 Android tools. Model requests still use the configured online provider and may incur charges.
+[中文](README.md) · [Download v0.4.0](https://github.com/railgun0325/dsh-phone/releases/tag/v0.4.0) · [Checksums](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/SHA256SUMS-v0.4.0.txt)
 
-This branch builds **v0.3.4** with DSH `0.3.0-rc.4` as its first-install baseline. A Xiaomi 17 Pro running Android 17 completed a real model turn with an Android shell tool call. HyperOS can still suspend the app when the screen locks. Published [releases](https://github.com/railgun0325/dsh-phone/releases) may differ.
+<p align="center">
+  <img width="30%" src="docs/images/phone.png" alt="Phone mode in the composer">
+  <img width="30%" src="docs/images/modes.png" alt="Session modes">
+  <img width="30%" src="docs/images/drawer.png" alt="Phone controls at the bottom of the sidebar">
+</p>
 
 ## Choose a build
 
-- **Shizuku preview** can coexist with a differently signed 0.2 APK. It uses separate web and control ports and leaves the old startup script alone.
-- **Shizuku** targets unrooted ARM64 phones. Start [Shizuku](https://shizuku.rikka.app/guide/setup/) through wireless debugging on Android 11 or newer, authorize DSH Phone and restart Shizuku after a reboot.
-- **Root** requires a working su installation. System tools may gain full root privileges.
+All three APKs target ARM64. When upgrading, keep the same package and signing certificate.
 
-Open Termux once to finish initialization. Enter your DeepSeek API key or leave it blank to reuse the saved key in Termux. Tap **一键部署** to deploy. Keep the phone online while dependencies download and compile. On distributions without run-as, follow the [Termux RUN_COMMAND guide](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent). Only authorize trusted apps. Grant camera, microphone or location access to Termux:API as needed.
+| Build | When to use it |
+| --- | --- |
+| [Shizuku](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/dsh-phone-shizuku-v0.4.0.apk) | Most phones without root. Android 11 or later is recommended for wireless debugging. |
+| [Shizuku preview](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/dsh-phone-shizuku-preview-v0.4.0.apk) | You have an older build with a different signature, or already use the preview. It has a separate app ID but shares Termux data. |
+| [Root](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/dsh-phone-root-v0.4.0.apk) | You already have working su and want to grant superuser permissions. |
 
-Choose **手机模式** in a new session for Android tasks. Back closes the keyboard, menus and drawers before leaving a conversation. Use **手机管理** at the bottom of the left sidebar to check for core updates, update, roll back or redeploy. Updates first launch a disposable profile and check authentication, the session API and plugin activation. Rollback switches the managed program and plugin, leaving data in place. Version 0.3 uses `~/.dsh-phone/data` and leaves old sessions in `~/.dsh`. All 0.3 builds share one managed installation and `~/.dsh-api-key`. Use one at a time. Never share raw web logs or launch URLs.
+## Get started
 
-## Build
+1. On a phone without root, [start Shizuku](https://shizuku.rikka.app/guide/setup/). If Termux is already installed, open it once and let it initialize. Termux and its add-ons must come from a compatible signing source.
+2. Open DSH Phone, enter your DeepSeek API key and tap **一键部署**. Confirm the requested components and permissions. The initial download and setup can take several minutes.
+3. Choose **手机模式** above the input field. Try “Open Display settings, check the refresh rate and available options, then return here without changing anything.”
 
-Use Bash, JDK 17, Android platform 34, Build Tools 34.0.0, Python 3, Node 24 and curl. Set `JAVA_HOME` and `ANDROID_SDK_ROOT`.
+After setup, a cold launch opens the composer. Back dismisses the active keyboard, menu or sidebar before leaving the conversation. Open **手机管理** at the bottom of the left sidebar for connection repair, core updates and rollback.
 
-```bash
-bash tools/fetch-assets.sh
-bash tools/preflight.sh
-DSH_PREVIEW=1 bash tools/build-apk.sh shizuku
-bash tools/build-apk.sh shizuku
-bash tools/build-apk.sh root
-```
+## Updates and data
 
-APKs are in `out-release/`. Keep your local `apk/debug.keystore` private and stable for future upgrades. The project uses the [MIT license](LICENSE). See the [dependency list](README.md#第三方项目) for bundled components and licenses.
+- Upgrades from 0.3.x reuse the existing core and attempt to sync phone tools on launch. From 0.2.x, run setup once. The old profile in `~/.dsh` stays in place. Sessions are not imported automatically.
+- The managed profile lives in `~/.dsh-phone/data`. All current builds use the same Termux installation and key. Choose one to manage the service. Do not clear Termux data to fix a signature conflict.
+- The host runs on your phone. Model requests require a connection and can incur fees. Mobile data works while Shizuku stays active. After reboot, start Shizuku again. Some Android builds may suspend Termux when locked.
+- The model may receive screen content and tool results. Paste input replaces the clipboard. Only grant shell or root access to trusted software. Keep API keys, login URLs and logs private.
+
+See the Chinese [installation guide](docs/INSTALL.md), [device checks](docs/ANDROID-GATES.md), [architecture](docs/ARCHITECTURE.md) and [tool reference](plugin/README.md). Project code is [MIT licensed](LICENSE). Bundled components retain their [upstream licenses](README.md#第三方项目).

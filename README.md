@@ -1,52 +1,61 @@
 # DSH Phone
 
-在安卓手机的 Termux 里运行 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。应用负责安装、登录本机 Web 界面和维护核心版本。配套插件提供 [28 个安卓工具](plugin/README.md)，包括截图、读取界面、输入文字、启动应用和查看设备状态。模型请求仍需联网，会把请求内容发给配置的模型服务。
+**在安卓手机上运行 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，用一句话让助手查看界面、操作应用，再核对结果。** 免 Root 设备可通过 Shizuku 使用，已 Root 的设备也有独立安装包。
 
-[安装与升级](docs/INSTALL.md) · [常见问题](docs/TROUBLESHOOTING.md) · [架构](docs/ARCHITECTURE.md) · [兼容性验证](docs/ANDROID-GATES.md) · [English](README.en.md)
+[下载 v0.4.0](https://github.com/railgun0325/dsh-phone/releases/tag/v0.4.0) · [安装与升级](docs/INSTALL.md) · [常见问题](docs/TROUBLESHOOTING.md) · [English](README.en.md)
 
-## 选择安装包
+<p align="center">
+  <img width="30%" src="docs/images/phone.png" alt="输入框和手机模式">
+  <img width="30%" src="docs/images/modes.png" alt="在新会话选择模式">
+  <img width="30%" src="docs/images/drawer.png" alt="左侧栏底部的手机管理和刷新">
+</p>
 
-本分支为 **v0.3.4 候选构建**。首装基线为 DSH `0.3.0-rc.4`。已在小米 17 Pro（Android 17）验证中文输入、模型调用安卓工具和真实命令回传。锁屏后仍可能遇到系统冻结，详见[排障手册](docs/TROUBLESHOOTING.md)。[已发布版本](https://github.com/railgun0325/dsh-phone/releases)与本分支的功能可能不同。
+> 打开显示设置，看看我的手机现在用多少 Hz，还有哪些档位可以选。不要改设置，查完回到这里。
 
-| 安装包 | 使用场景 | 授权方式 |
-|---|---|---|
-| `dsh-phone-shizuku-preview-*.apk` | 手机已有不同签名的旧版，想保留原应用试用 | 单独授权 Shizuku，单独使用网页和控制端口 |
-| `dsh-phone-shizuku-v*.apk` | 未 Root 的 ARM64 手机，建议 Android 11 及以上 | [Shizuku 无线调试](https://shizuku.rikka.app/guide/setup/)，重启后需再次启动 |
-| `dsh-phone-root-*.apk` | 已 Root 的 ARM64 设备 | 需要可用的 su 与超级用户授权 |
+这是在小米 17 Pro 上实际跑过的任务。助手滚动到「屏幕刷新率」，进入子页，展开选择器，读出当前的 120 Hz 和可选的 60 Hz、120 Hz，最后返回 DSH。不同手机的菜单名称与结果会有差异。
 
-预览版和 0.2 版可并排安装。**所有 0.3 版本共用一套 Termux 运行环境和密钥**，请选择一个版本管理服务。预览版保留旧版的开机脚本。请勿卸载 Termux 或清除它的数据。
+## 下载哪个 APK？
 
-## 开始使用
+适用于 ARM64 手机。如果已经安装过，请继续选择原来的版本类型。APK 名称中的版本号是 DSH Phone 的版本，手机里的 DSH 核心可以单独更新。
 
-1. 安装对应 APK。免 Root 版需先启动 Shizuku，按手机提示完成配对并授权 DSH Phone。已有 Termux 时先打开一次，等命令提示符出现。
-2. 粘贴自己的 DeepSeek API Key，点「一键部署」。若 Termux 已保存密钥，可留空。首次安装需要下载 npm 依赖并编译安卓组件，请保持屏幕亮起并连接网络。
-3. 部署成功后自动进入 DSH。打开左侧栏，点底部「手机管理」可检查更新、更新核心、回退或重新部署。模型调用可能产生费用，部署验证只读取本机接口。
+| 你的设备 | 直接下载 | 如何选择 |
+| --- | --- | --- |
+| 没有 Root | [Shizuku 版](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/dsh-phone-shizuku-v0.4.0.apk) | 大多数用户从这里开始，建议 Android 11 及以上 |
+| 旧版签名不同，或桌面图标叫「DSH Phone 预览」 | [Shizuku 并行版](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/dsh-phone-shizuku-preview-v0.4.0.apk) | 单独的应用包名，可保留旧图标。与标准版共用 Termux 数据 |
+| 已有可用的 su | [Root 版](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/dsh-phone-root-v0.4.0.apk) | 需要超级用户授权 |
 
-升级自 0.2 时需执行一次部署。新版把会话和设置放在 `~/.dsh-phone/data`，保留原来的 `~/.dsh`，不会自动导入旧会话。更新核心先试启动新版本，再切换服务。回退仅恢复上一份程序和插件，共用现有数据。应用本身及 Android 兼容代码的更新仍需更换 APK。
+[核对 SHA-256](https://github.com/railgun0325/dsh-phone/releases/download/v0.4.0/SHA256SUMS-v0.4.0.txt) · [查看全部发行版本](https://github.com/railgun0325/dsh-phone/releases)
 
-## 在手机上操作
+## 第一次运行
 
-新会话点「标准模式」旁的下拉箭头，选择 **手机模式**。适合跨应用查看和操作。写代码仍用标准模式，只想对话可用聊天模式。原有会话和默认模式保持不变。
+1. **准备权限。** 免 Root 设备按 [Shizuku 指南](https://shizuku.rikka.app/zh-hans/guide/setup/) 启动服务。若手机已有 Termux，先打开一次，等待初始化完成。
+2. **部署到手机。** 打开 DSH Phone，填入自己的 DeepSeek API Key，点「一键部署」。按提示确认组件安装和授权。首次部署需要联网下载依赖，可能用时数分钟。
+3. **开始使用。** 在输入框上方点「标准模式」选择「手机模式」，试试上面的只读任务。之后冷启动直接进入输入页。从其他应用切回来会保留当前页面。
 
-可以试试「打开显示设置，查看当前刷新率和可选档位，别修改任何选项，最后回到 DSH」。手机模式优先读界面层级，按元素边界点击，再观察操作结果。它能调用系统命令，提示词无法替代权限隔离。请勿把敏感信息交给模型。
+日常聊天选「聊天模式」，写代码和处理工作区文件用「标准模式」。手机模式配有 [28 个安卓工具](plugin/README.md)，优先读取界面文字和控件状态，必要时使用截图。应用权限、系统版本和安全窗口会限制实际操作。
 
-- 从左右边缘返回，先收起键盘、弹层或侧栏，再从轨迹回到对话。对话页返回新会话，首页返回后台。
-- 「手机管理」和「刷新」在左侧栏底部。Shizuku 版也可以点桥服务通知进入管理页。旧版升级后点一次「重新部署」载入新插件，密钥可留空。
-- 普通应用的查看、点击、滑动和输入通常用 Shizuku 就够了。它在本项目中以 shell 身份执行，访问其他应用私有文件、调整受保护系统设置会受限。Root 的权限更高，仍受系统策略和安全界面约束。
+## 日常使用
 
-## 外出时能用吗
+**怎么返回？** 从屏幕任一侧滑动，先收键盘、弹层或侧栏。从轨迹页返回对话，再返回新会话页。首页返回会把应用放到后台。
 
-系统操作需要 Shizuku 服务持续运行，管理界面可以关闭。启动后插件通过手机回环地址调用服务，日常使用无需电脑常连。离开 Wi-Fi 后，只要服务仍在、移动数据可访问模型接口，就可以继续聊天和操作手机。完全断网时无法请求在线模型。
+**出门后能用吗？** Shizuku 服务启动后，管理界面可以关闭。实测离开 Wi-Fi 后可通过移动数据继续调用模型和手机工具。重启手机或服务被结束后，需要重新启动 Shizuku。完全离线时无法请求在线模型。
 
-重启手机或 Shizuku 被系统结束后，要先连接可用的 Wi-Fi 通过无线调试启动，或通过 USB 连接已授权的电脑启动。如果 DSH 还在运行，应用会尝试重新打开已有网页会话。该状态下依赖 Shizuku 的系统工具仍然不可用。
+**在哪里更新？** 打开左侧栏底部的「手机管理」。用「检查更新」查看 DSH 核心版本，确认后再更新。若新核心不适用，可回退到保留的上一份程序。应用本身通过 APK 更新。
 
-## 权限与隐私
+**旧版数据会怎样？** 从 0.3.x 同包名、同签名覆盖升级时，保留工作区和会话，启动时同步手机工具。从 0.2.x 迁移需要重新部署，旧目录会保留，历史会话不会自动导入。[查看迁移细节](docs/INSTALL.md#升级已有安装)
 
-- Shizuku 提供系统 shell 能力。Root 版还可运行超级用户命令。只加载可信插件，核实可能改动手机或发送信息的工具调用。
-- 相机、麦克风、定位等由用户按需授权给 Termux:API。中文输入可能覆盖系统剪贴板。截图、照片和录音默认保存在 Termux 的 `~/dsh-shots/`。
-- 密钥保存在 Termux 的 `~/.dsh-api-key`。本地网页仍需登录。不要分享启动日志、带令牌的链接或控制令牌。Termux 内能读取这些文件的程序拥有对应权限。
+## 权限和数据
 
-## 从源码构建
+- DSH 服务运行在手机的 Termux 中。对话和工具结果可能发给配置的模型服务，API 调用可能产生费用。请避免在含有验证码、付款信息或私人消息的页面上测试。
+- Shizuku 在本项目中以 Android shell 身份执行命令，Root 版可使用更高权限。只安装可信插件。发送、删除、安装和更改权限等操作请核对目标。手机模式的提示词无法代替系统权限控制。
+- 中文或指定粘贴输入会覆盖剪贴板。照片、录音及截图默认存放在 Termux 的 `~/dsh-shots/`。请勿公开密钥、登录链接和原始运行日志。
+
+## 开发与验证
+
+[运行架构](docs/ARCHITECTURE.md) · [真机与自动化验证](docs/ANDROID-GATES.md) · [贡献指南](docs/CONTRIBUTING.md) · [报告问题](https://github.com/railgun0325/dsh-phone/issues)
+
+<details>
+<summary>从源码构建 APK</summary>
 
 macOS 或 Linux 需准备 JDK 17、Android SDK 34、Build Tools 34.0.0、Python 3、Node.js 24、curl 和 Bash。设置 `JAVA_HOME`、`ANDROID_SDK_ROOT`，在仓库根目录执行以下命令。
 
@@ -56,10 +65,12 @@ bash tools/preflight.sh
 DSH_PREVIEW=1 bash tools/build-apk.sh shizuku
 bash tools/build-apk.sh shizuku
 bash tools/build-apk.sh root
-python3 tools/verify-apk.py out-release/*v0.3.4.apk
+python3 tools/verify-apk.py out-release/*v0.4.0.apk
 ```
 
 产物在 `out-release/`。构建器校验第三方文件的 SHA-256、APK 签名及脚本和插件内容。签名默认使用本地 `apk/debug.keystore`，不存在时创建。可以通过 `ANDROID_KEYSTORE` 指向兼容的历史签名库。妥善保存签名库，避免提交到 Git 或作为 CI 产物上传。Windows 的两个标准版脚本位于 `app/{root,shizuku}/build-apk.ps1`。
+
+</details>
 
 ## 第三方项目
 
