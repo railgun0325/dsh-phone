@@ -165,9 +165,9 @@ async function captureScreen(path, signal) {
  * to a space. Split that pair and let the shell keep quoted spaces intact.
  * For non-ASCII, write UTF-8 via stdin and ask the focused app to paste.
  */
-async function typeText(text, signal) {
+async function typeText(text, signal, forcePaste) {
   if (!text || text.includes('\0')) return { ok: false, error: '请输入非空文本，不能包含 NUL。' }
-  const paste = /[^ -~]/.test(text)
+  const paste = forcePaste === true || /[^ -~]/.test(text)
   if (paste) {
     const clip = await setClipboard(text, signal)
     if (!clip.ok) return clip
@@ -178,7 +178,7 @@ async function typeText(text, signal) {
   if (!res.ok) return { ok: false, error: res.stderr.trim() }
   return paste
     ? { ok: true, method: 'paste', note: '已覆盖剪贴板并发送粘贴键，请使用 android_ui_dump 确认目标输入框内容。' }
-    : { ok: true, method: 'input' }
+    : { ok: true, method: 'input', note: '已发送按键。输入法可能改写文字，请回读输入框确认，不匹配时不要提交。' }
 }
 
 async function setClipboard(text, signal) {
@@ -253,6 +253,28 @@ function readBattery(text) {
 }
 
 /** Clamp an integer argument to [min,max]; fall back to dflt when absent/not finite. */
+// uiautomator emits escaped double-quoted attributes. Keep the bounds of
+// clickable parents as well as the labels of their non-clickable children.
+function compactHierarchy(xml) {
+  const entities = { amp: '&', lt: '<', gt: '>', apos: "'", quot: '"' }
+  const rows = []
+  for (const [node] of xml.matchAll(/<node\b[^>]*>/g)) {
+    const a = Object.fromEntries(Array.from(node.matchAll(/([\w-]+)="([^"]*)"/g), m => [m[1], m[2]]))
+    const hidden = a.password === 'true'
+    const editable = a.class?.endsWith('EditText')
+    if (!hidden && !editable && !a.text && !a['content-desc'] && a.clickable !== 'true' && a.scrollable !== 'true'
+        && a.selected !== 'true' && a.checkable !== 'true') continue
+    const label = hidden ? '[password]' : [...new Set([a.text, a['content-desc']].filter(Boolean))]
+      .join(' / ').replace(/&(amp|lt|gt|apos|quot);/g, (_, key) => entities[key])
+    const flags = ['clickable', 'selected', 'focused', 'scrollable'].filter(key => a[key] === 'true')
+    if (editable) flags.push('input')
+    if (a.checkable === 'true') flags.push('checked=' + a.checked)
+    if (a.enabled === 'false') flags.push('disabled')
+    rows.push([a.bounds, ...flags, label && JSON.stringify(label)].filter(Boolean).join(' '))
+  }
+  return rows.join('\n')
+}
+
 function clampInt(value, min, max, dflt) {
   const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : dflt
   return Math.min(Math.max(n, min), max)
@@ -380,11 +402,12 @@ export function apply(ctx) {
       + 'Non-ASCII and multiline text overwrite the clipboard via Termux:API and send PASTE. Verify the focused field via android_ui_dump.',
     parameters: {
       text: { type: 'string', required: true, description: 'Text to type.' },
+      paste: { type: 'boolean', description: 'Force clipboard paste even for ASCII, for example if a Pinyin IME converts English. Overwrites clipboard. Verify field before submitting.' },
     },
     output: { schema: { type: 'json' }, render: renderJson },
     timeoutMs: 35000,
     async execute(args, exec) {
-      return typeText(args.text, exec.signal)
+      return typeText(args.text, exec.signal, args.paste)
     },
   }))
 
@@ -419,7 +442,16 @@ export function apply(ctx) {
       if (!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(args.package)) {
         return { ok: false, error: '请填写完整的安卓应用包名。' }
       }
-      const command = 'am start -W --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ' + shq(args.package)
+      // On HyperOS, am start -p can reject a valid launcher. Resolve the
+      // exported launcher first and bring its existing task back like Home.
+      const intent = ' --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER'
+      const filter = ' -p ' + shq(args.package)
+      const resolved = await run('cmd package resolve-activity --brief' + intent + filter,
+        { timeout: 5000, signal: exec.signal })
+      const component = resolved.stdout.trim().split(/\r?\n/).at(-1)
+      const explicit = resolved.ok && component.startsWith(args.package + '/')
+        && /^[\w.]+\/[\w.$]+$/.test(component)
+      const command = 'am start -W' + intent + ' -f 0x10200000' + (explicit ? ' -n ' + shq(component) : filter)
       const res = await run(command, { timeout: 20000, signal: exec.signal })
       const output = (res.stderr + '\n' + res.stdout).trim()
       const ok = res.ok && /^Status:\s*ok\s*$/im.test(output) && !/^Error[: ]/im.test(output)
@@ -454,6 +486,7 @@ export function apply(ctx) {
       'Dump the current screen hierarchy via uiautomator as XML (truncated to maxChars, default 12000). '
       + 'Use it to find element bounds, text and resource-ids before tapping or typing.',
     parameters: {
+      compact: { type: 'boolean', description: 'Return compact bounds, state and labels in rows instead of XML. Prefer for screen navigation.' },
       maxChars: { type: 'integer', description: 'Return at most this many characters (default 12000, maximum 60000).' },
       offset: { type: 'integer', description: 'Offset into a fresh dump. Use nextOffset on an unchanged screen to read more.' },
     },
@@ -469,11 +502,13 @@ export function apply(ctx) {
       if (!res.ok || !/<hierarchy\b/.test(xml) || !xml.endsWith('</hierarchy>')) {
         return { ok: false, error: res.stderr.trim().slice(-1000) || '未得到完整 UI 层级，请确认屏幕已解锁、动画已停止。' }
       }
-      const offset = clampInt(args.offset, 0, xml.length, 0)
+      const content = args.compact ? compactHierarchy(xml) : xml
+      const offset = clampInt(args.offset, 0, content.length, 0)
       const end = offset + clampInt(args.maxChars, 1, 60000, 12000)
       return {
-        ok: true, length: xml.length, offset, truncated: end < xml.length,
-        nextOffset: end < xml.length ? end : undefined, xml: xml.slice(offset, end),
+        ok: true, length: content.length, offset, truncated: end < content.length,
+        nextOffset: end < content.length ? end : undefined,
+        [args.compact ? 'rows' : 'xml']: content.slice(offset, end),
       }
     },
   }))

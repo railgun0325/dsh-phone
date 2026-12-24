@@ -11,8 +11,8 @@
 这台手机后续使用 Installer X Revived 安装 DSH Phone。脚本显式指定安装活动，不更改系统默认应用，也不会回退到系统安装器。Mac 需配置 Android SDK、JDK 和 adb。第一行只检查 APK 签名及 Installer X 可用性，第二行传输 APK 并打开 Installer X。
 
 ```bash
-bash tools/install-installerx.sh --check "$serial" out-release/dsh-phone-shizuku-preview-v0.3.1.apk
-bash tools/install-installerx.sh "$serial" out-release/dsh-phone-shizuku-preview-v0.3.1.apk
+bash tools/install-installerx.sh --check "$serial" out-release/dsh-phone-shizuku-preview-v0.3.4.apk
+bash tools/install-installerx.sh "$serial" out-release/dsh-phone-shizuku-preview-v0.3.4.apk
 ```
 
 将 `serial` 设为 `adb devices` 中已配对手机的序列号。在 Installer X 内确认安装，核对安装后的程序版本。脚本不会修改 Installer X 的权限设置。
@@ -24,13 +24,13 @@ bash tools/install-installerx.sh "$serial" out-release/dsh-phone-shizuku-preview
 3. 打开 DSH Phone，首次使用时粘贴 DeepSeek API Key。在 Termux 已有 `~/.dsh-api-key` 时可留空。点「一键部署」或「重新部署」，按提示授予 Shizuku 权限。
 4. 先检查 Shizuku 实际命令身份。能使用 `run-as com.termux` 时会直接在 Termux 身份下部署。如系统提示改用 [Termux RUN_COMMAND](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent)，仅在信任调用应用时允许它在 Termux 中执行命令。在 `~/.termux/termux.properties` 设置一行 `allow-external-apps=true`，执行 `termux-reload-settings` 后重试。该设置会影响其他持有执行权限的应用。
 5. 首次准备需访问 Termux 镜像和 npm，可能升级 Termux 共享的 Node.js 及配套库，其他 Termux 程序也会使用这些版本。请保持网络稳定并留出安装和保留前一版所需的空间。
-6. 自动进入网页后，从「管理」返回原生页面。相机、麦克风、位置及通知功能根据需要在系统设置中授权给对应应用。锁屏后后台联网取决于系统省电策略。
+6. 自动进入网页后，打开左侧栏，从底部「手机管理」返回原生页面。相机、麦克风、位置及通知功能根据需要在系统设置中授权给对应应用。锁屏后后台联网取决于系统省电策略。
 
 如果已配对的电脑可用，Shizuku 旧版启动脚本遇到库加载失败时，可以使用 `bash tools/start-shizuku.sh <adb-serial>`。它只在已授权的设备上调用已安装版本的启动器并检查进程。无需将配对码写入文件。
 
 ## 从 0.3.0 更新
 
-同签名覆盖安装后，点「管理 → 重新部署」，让 Termux 收到新的工作区配置。保留原来的密钥和会话。新用户首次打开时，默认工作区位于 Termux 私有的 `~/Documents/deepseek-harness/default-workspace`，无需授权访问共享存储。已有工作区不会被替换。
+从旧版同签名覆盖安装后，在管理页点一次「重新部署」，让 Termux 收到手机模式、侧栏入口和工作区配置。密钥可留空。保留原来的密钥和会话。新用户首次打开时，默认工作区位于 Termux 私有的 `~/Documents/deepseek-harness/default-workspace`，无需授权访问共享存储。已有工作区不会被替换。
 
 ## 从 0.2 升级
 

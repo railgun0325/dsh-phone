@@ -21,6 +21,7 @@
     </queries>
 
     <application
+        android:enableOnBackInvokedCallback="true"
         android:label="DSH Phone"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
         android:icon="@mipmap/ic_launcher"

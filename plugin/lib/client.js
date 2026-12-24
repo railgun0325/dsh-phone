@@ -2,7 +2,8 @@
 // touch keyboards. Extend their public seats, never a generated CSS class name.
 window.__ModuleLoader__.load({
   id: 'dsh-android-control',
-  factory() {
+  factory(require) {
+    const h = require('react').createElement;
     const css = `
       @media (max-width: 767px), (max-height: 540px) and (pointer: coarse) {
         [data-conversation-content] [data-composer-seat] {
@@ -31,35 +32,68 @@ window.__ModuleLoader__.load({
       }
     `;
 
-    function onBack(ctx, event) {
-      // Escape belongs to the topmost DSH modal/menu, including its sidebar.
-      // Dispatch only with a visible layer: the same key can interrupt a turn.
-      const layer = document.querySelector(
-        '[aria-modal="true"], [role="menu"]:not([hidden]), [role="listbox"]:not([hidden])'
+    function visible(selector) {
+      return Array.from(document.querySelectorAll(selector)).filter(el =>
+        !el.closest('[hidden], [inert], [aria-hidden="true"]') && el.getClientRects().length
       );
-      if (layer && !layer.closest('[hidden], [inert]')) {
-        const key = new KeyboardEvent('keydown', {
-          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true
-        });
-        if (!(document.activeElement || layer).dispatchEvent(key)) {
-          event.preventDefault();
-          return;
-        }
-      }
+    }
 
-      const right = document.querySelector(
-        '[data-sidebar-right-open] [data-sidebar-right-toggle]'
-      );
-      if (right && right.getClientRects().length) {
+    function onBack(ctx, event) {
+      // Sending Escape outside an overlay can cancel a running turn.
+      const layer = visible('[data-menu-popup], [role="menu"], [role="listbox"], [aria-modal="true"], dialog[open]').at(-1);
+      if (layer && !layer.matches('[data-shortcut-modal="sidebar"]')) {
+        event.preventDefault();
+        const target = layer.contains(document.activeElement) ? document.activeElement : layer;
+        target.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true
+        }));
+        return;
+      }
+      if (visible('[data-sidebar-drawer]:not([data-sidebar-collapsed])').length) {
+        event.preventDefault();
+        ctx.layout.toggleSidebar();
+        return;
+      }
+      const right = visible('[data-sidebar-right-open] [data-sidebar-right-toggle]')[0];
+      const tabs = visible('[data-conversation-tabs] [role="tab"]');
+      if (right) {
+        event.preventDefault();
         right.click();
-        event.preventDefault();
       } else if (ctx.layout.panelInfo?.getSnapshot().activePanelId != null) {
-        ctx.layout.selectPanel(null);
         event.preventDefault();
+        ctx.layout.selectPanel(null);
+      } else if (tabs.length && tabs[0].getAttribute('aria-selected') === 'false') {
+        event.preventDefault();
+        tabs[0].click();
+      } else if (tabs.length && !visible('[data-conversation-variant="hero"]').length) {
+        event.preventDefault();
+        ctx.get('uiWorkspace').startSession();
       }
     }
 
+    function PhoneActions({ wide }) {
+      const link = (action, title, path) => h('a', {
+        href: 'dsh-phone://' + action, title, 'aria-label': title,
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          gap: 7, minHeight: 44, whiteSpace: 'nowrap', flex: 1, fontSize: 14, textDecoration: 'none',
+          color: 'inherit', borderRadius: 10
+        }
+      }, h('svg', {
+        viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': true,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round'
+      }, h('path', { d: path })), wide && title);
+      return h('div', { style: { display: 'flex', flex: 1, flexDirection: wide ? 'row' : 'column' } },
+        link('manage', '手机管理', 'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2M11 18h2'),
+        link('refresh', '刷新', 'M20 5v6h-6M20 11a8 8 0 1 0-1 5'));
+    }
+
     function apply(ctx) {
+      if (/; wv\)/.test(navigator.userAgent)) {
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+          name: 'sidebar.footer.action', id: 'dsh-phone-actions'
+        }, PhoneActions));
+      }
       ctx.effect(() => {
         const style = document.createElement('style');
         style.dataset.plugin = 'dsh-android-control';
@@ -74,6 +108,6 @@ window.__ModuleLoader__.load({
       }, 'android-control: mobile viewport and back navigation');
     }
 
-    return { inject: ['layout'], apply };
+    return { inject: ['layout', 'slots', 'uiWorkspace'], apply };
   }
 });

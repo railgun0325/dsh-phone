@@ -207,9 +207,13 @@ test('Unicode input uses Termux clipboard and never pastes after a clipboard fai
   assert.equal(result.ok, true, result.error)
   assert.equal(await readFile(join(home, 'clip'), 'utf8'), text)
   assert.equal(requests[0].command, 'input keyevent KEYCODE_PASTE')
+  const exact = await call('text', { text: 'Key=value_1', paste: true })
+  assert.equal(exact.method, 'paste')
+  assert.equal(await readFile(join(home, 'clip'), 'utf8'), 'Key=value_1')
+  assert.equal(requests[1].command, 'input keyevent KEYCODE_PASTE')
   await writeFile(setter, '#!/bin/sh\necho "Error: permission denied"\n')
   assert.equal((await call('text', { text })).ok, false)
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
 })
 test('system settings deny access, package filters are literal and install avoids blanket grants', async () => {
   reply = () => success('null\nMODE=null')
@@ -262,4 +266,30 @@ test('rejects unsupported command bodies before starting a connection', async ()
   assert.match(tooLong.stderr, /64 KiB/)
   assert.equal((await call('shell', { command: 'id\0' })).ok, false)
   assert.equal(requests.length, 0)
+})
+
+test('compact UI retains states and bounds, masks password fields and paginates after compaction', async () => {
+  reply = () => success(`<hierarchy><node bounds="[2,3][45,67]" clickable="true">
+    <node text="A &amp; B" selected="true" checkable="true" checked="false" />
+    <node class="android.widget.EditText" focused="true" text="" />
+    <node text="private" password="true" content-desc="secret" />
+    <node text="" /></node></hierarchy>`)
+  const { rows, xml } = await call('ui_dump', { compact: true })
+  assert.equal(xml, undefined)
+  assert.equal(rows, '[2,3][45,67] clickable\nselected checked=false "A & B"\nfocused input\n"[password]"')
+  const page = await call('ui_dump', { compact: true, offset: 4, maxChars: 12 })
+  assert.equal(page.rows, rows.slice(4, 16))
+  assert.equal(page.nextOffset, 16)
+})
+
+test('open_app resolves the launcher inside the requested package and reuses its task', async () => {
+  for (const component of ['com.example/.Launcher', 'other.app/.Launcher', 'com.example/.Main; id']) {
+    reply = command => command.startsWith('cmd package')
+      ? success('priority=0\n' + component + '\n') : success('Status: ok')
+    assert.ok((await call('open_app', { package: 'com.example' })).ok)
+    const start = requests.at(-1).command
+    assert.match(start, /-f 0x10200000/)
+    if (component === 'com.example/.Launcher') assert.match(start, /-n 'com.example\/.Launcher'/)
+    else assert.match(start, /-p 'com.example'$/)
+  }
 })

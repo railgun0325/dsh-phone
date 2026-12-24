@@ -1,6 +1,6 @@
 {
   "name": "dsh-android-control",
-  "version": "0.3.0",
+  "version": "0.3.4",
   "description": "Android device tools over Shizuku, su and Termux:API, with a mobile layout for DSH Web",
   "type": "module",
   "main": "index.js",
@@ -21,7 +21,12 @@
     },
     "client": {
       "platform": "web",
-      "inject": ["@deepseek-ai/dsh-client-ui-layout"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
     }
   },
   "peerDependencies": {

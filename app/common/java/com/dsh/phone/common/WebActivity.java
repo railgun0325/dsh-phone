@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -49,7 +50,10 @@ public class WebActivity extends Activity {
     private static final int MAX_RETRIES = 6;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
-    private LinearLayout notice;
+    private LinearLayout root;
+    private LinearLayout notice, recovery;
+    private boolean handlingBack;
+    private long lastBack;
     private TextView message;
     private ProgressBar spinner;
     private int attempt, retries;
@@ -83,31 +87,9 @@ public class WebActivity extends Activity {
         super.onCreate(state);
         authority = localAuthority(this);
         homeUrl = "http://" + authority + "/";
-        LinearLayout root = Ui.vbox(this, 0);
-        LinearLayout bar = Ui.row(this);
-        bar.setBackgroundColor(Ui.surface(this));
-        bar.setPadding(dp(this, 16), 0, dp(this, 6), 0);
-        bar.addView(Ui.text(this, "DSH Phone", 16, true), Ui.weight());
-        Button reload = Ui.button(this, "刷新", false);
-        Button manage = Ui.button(this, "管理", false);
-        for (Button b : new Button[]{reload, manage}) {
-            b.setBackgroundResource(android.R.drawable.list_selector_background);
-            b.setMinWidth(dp(this, 58));
-            bar.addView(b);
-        }
-        reload.setOnClickListener(v -> restart());
-        manage.setOnClickListener(v -> finish());
-        root.addView(bar);
-
+        root = Ui.vbox(this, 0);
         FrameLayout frame = new FrameLayout(this);
         root.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
-        // Preserve space for the editor when the keyboard consumes most of
-        // a small screen. The controls come back when the keyboard closes.
-        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int available = b - t - v.getPaddingTop() - v.getPaddingBottom();
-            bar.setVisibility(available < dp(this, 300) && notice.getVisibility() != View.VISIBLE
-                ? View.GONE : View.VISIBLE);
-        });
 
         WebView.setWebContentsDebuggingEnabled(
             (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
@@ -138,6 +120,15 @@ public class WebActivity extends Activity {
         message.setPadding(0, dp(this, 16), 0, 0);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         notice.addView(message);
+        recovery = Ui.row(this);
+        recovery.setGravity(Gravity.CENTER);
+        Button refresh = Ui.button(this, "刷新", false);
+        Button manage = Ui.button(this, "管理", false);
+        refresh.setOnClickListener(v -> restart());
+        manage.setOnClickListener(v -> finish());
+        recovery.addView(refresh);
+        recovery.addView(manage);
+        notice.addView(recovery);
         frame.addView(notice);
         Ui.mount(this, root);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -168,6 +159,7 @@ public class WebActivity extends Activity {
     private void show(String text, boolean waiting) {
         notice.setVisibility(View.VISIBLE);
         message.setText(text);
+        recovery.setVisibility(waiting ? View.GONE : View.VISIBLE);
         spinner.setVisibility(waiting ? View.VISIBLE : View.GONE);
     }
 
@@ -249,11 +241,37 @@ public class WebActivity extends Activity {
         return uri != null && "http".equals(uri.getScheme()) && authority.equals(uri.getEncodedAuthority());
     }
 
+    // The Web theme can differ from the system theme. Match the safe areas
+    // around the cutout and gestures without exposing a native JS interface.
+    private void syncSystemBars() {
+        if (web == null || web.getUrl() == null || !local(Uri.parse(web.getUrl()))) return;
+        web.evaluateJavascript("document.documentElement.style.colorScheme", value -> {
+            if (web == null || notice.getVisibility() == View.VISIBLE) return;
+            boolean light = "\"light\"".equals(value);
+            if (!light && !"\"dark\"".equals(value)) return;
+            int color = light ? Color.WHITE : Color.rgb(20, 20, 20);
+            root.setBackgroundColor(color);
+            if (Build.VERSION.SDK_INT < 30) {
+                getWindow().setStatusBarColor(color);
+                if (Build.VERSION.SDK_INT >= 26) getWindow().setNavigationBarColor(color);
+            }
+            int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            getWindow().getDecorView().setSystemUiVisibility(light ? flags : 0);
+        });
+    }
+
     private final class LocalClient extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
             if (!request.isForMainFrame() || local(uri)) return false;
+            if ("dsh-phone".equals(uri.getScheme()) && request.hasGesture()
+                    && view.getUrl() != null && local(Uri.parse(view.getUrl()))) {
+                if ("dsh-phone://manage".equals(uri.toString())) finish();
+                else if ("dsh-phone://refresh".equals(uri.toString())) view.post(WebActivity.this::restart);
+                return true;
+            }
             if (request.hasGesture() && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
                     && uri.getHost() != null && uri.getUserInfo() == null) {
                 try {
@@ -281,6 +299,8 @@ public class WebActivity extends Activity {
             retries = 0;
             view.clearHistory();
             notice.setVisibility(View.GONE);
+            handler.postDelayed(WebActivity.this::syncSystemBars, 650);
+            handler.postDelayed(WebActivity.this::syncSystemBars, 2200);
         }
 
         @Override
@@ -362,8 +382,15 @@ public class WebActivity extends Activity {
         }
         // No JavaScript interface: the mobile client may consume back to close
         // its foreground menu, drawer or panel, but cannot call native methods.
+        long now = android.os.SystemClock.uptimeMillis();
+        if (handlingBack || now - lastBack < 160) return;
+        lastBack = now;
+        handlingBack = true;
+        int page = attempt;
         web.evaluateJavascript("window.dispatchEvent(new Event('dsh-phone:back',{cancelable:true}))", value -> {
-            if (web == null || "false".equals(value)) return;
+            handlingBack = false;
+            syncSystemBars();
+            if (page != attempt || web == null || isFinishing() || !"true".equals(value)) return;
             if (web.canGoBack()) web.goBack();
             else moveTaskToBack(true);
         });

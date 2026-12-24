@@ -127,7 +127,7 @@ function managedPid(release) {
   if (cmd.includes(join(release, 'cordis.patch.yml')) && cmd.includes('web')) return pid
 }
 
-async function ready(child, log, port, documents) {
+async function ready(child, log, port, documents, checkPhone = false) {
   for (let i=0; i<300; i++) {
     if (child.exitCode !== null || child.signalCode) break
     const text = read(log)
@@ -139,6 +139,12 @@ async function ready(child, log, port, documents) {
         const result = await rpc('workspace/initializeDefault', {})
         if (!result?.workspace?.path || !realpathSync(result.workspace.path).startsWith(realpathSync(documents) + '/')) {
           throw Error('默认工作区未正确创建')
+        }
+        if (checkPhone) {
+          const session = await rpc('session/create', {
+            request: { cwd: result.workspace.path, agentPreset: 'phone' }
+          })
+          if (session?.agentPreset !== 'phone') throw Error('手机模式未正确加载')
         }
       }
       return token
@@ -178,7 +184,7 @@ export async function rehearse(release) {
     const checkWorkspace = trial !== original
     if (checkWorkspace) savePrivate(patch, trial + '\n')
     child = launch(release, join(temp, 'home'), 0, log, '', checkWorkspace ? patch : source)
-    await ready(child, log, 0, checkWorkspace ? documents : null)
+    await ready(child, log, 0, checkWorkspace ? documents : null, original.includes('id: preset-phone'))
     rmSync(join(base, 'probe-error.log'), {force:true})
   } catch (err) {
     const diagnostic = read(log).replace(/(token=|sk-)[^\s]+/g, '[hidden]').slice(-4000)

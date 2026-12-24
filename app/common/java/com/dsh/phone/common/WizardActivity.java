@@ -49,6 +49,15 @@ public abstract class WizardActivity extends Activity {
     protected abstract void updateCore() throws Exception;
     protected boolean requiresApiKey() { return !isDeployed(); }
 
+    private String bundledVersion() {
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return version == null ? "" : version;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
     protected boolean isDeployed() {
         return "1".equals(prefs().getString(KEY_DEPLOYED, null));
     }
@@ -89,11 +98,8 @@ public abstract class WizardActivity extends Activity {
         brand.addView(icon, dp(this, 56), dp(this, 56));
         LinearLayout identity = Ui.vbox(this, 0);
         identity.addView(Ui.text(this, "DSH Phone", 25, true));
-        String edition = modeLabel();
-        try {
-            edition += "   ·   v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-        identity.addView(hint(edition));
+        String version = bundledVersion();
+        identity.addView(hint(modeLabel() + (version.isEmpty() ? "" : "   ·   v" + version)));
         brand.addView(identity, Ui.weight());
         body.addView(brand, lp(6));
 
@@ -137,6 +143,7 @@ public abstract class WizardActivity extends Activity {
             .setNegativeButton("取消", null)
             .setPositiveButton("回退", (dialog, which) -> runTask("回退核心", false, () -> {
                 rollbackCore();
+                prefs().edit().remove("client-version").apply();
                 return "已回退，可打开 DSH";
             })).show());
         maintenance.addView(rollback, lp(8));
@@ -174,7 +181,13 @@ public abstract class WizardActivity extends Activity {
 
         Ui.mount(this, scroll);
         setBusy(false);
-        if (state == null && isDeployed()) launch();
+        // The previous Web client may not have a sidebar entry for management.
+        // Keep the wizard accessible until the bundled client has been deployed.
+        if (isDeployed() && !version.equals(prefs().getString("client-version", null))) {
+            setStatus("请点「重新部署」更新手机工具和界面，密钥可留空。");
+        } else if (state == null && isDeployed() && !getIntent().getBooleanExtra("manage", false)) {
+            launch();
+        }
     }
 
     protected TextView hint(String label) {
@@ -263,7 +276,7 @@ public abstract class WizardActivity extends Activity {
         keyInput.clearFocus();
         runTask("部署", true, () -> {
             doDeploy(key);
-            prefs().edit().putString(KEY_DEPLOYED, "1").remove(LEGACY_KEY).apply();
+            prefs().edit().putString(KEY_DEPLOYED, "1").putString("client-version", bundledVersion()).remove(LEGACY_KEY).apply();
             runOnUiThread(() -> keyInput.getText().clear());
             return "部署完成";
         });
