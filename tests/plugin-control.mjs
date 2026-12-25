@@ -8,7 +8,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, uptime } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -83,6 +83,64 @@ test('registers the full tool set and keeps plain Termux commands off the bridge
   assert.equal(result.ok, false)
   assert.equal(requests.length, 0)
 })
+test('shell commands do not receive DSH credentials in their environment', async t => {
+  const saved = process.env.DEEPSEEK_API_KEY
+  t.after(() => {
+    if (saved === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = saved
+  })
+  process.env.DEEPSEEK_API_KEY = 'test-only'
+  assert.equal((await call('shell', { command: 'test -z "$DEEPSEEK_API_KEY"' })).ok, true)
+  assert.equal(process.env.DEEPSEEK_API_KEY, 'test-only')
+})
+test('project commands default to the session cwd and never retry on the system channel', async () => {
+  const agent = {}
+  const signal = new AbortController().signal
+  let shell
+  plugin.apply({
+    tools: { register(tool) { if (tool.name === 'android_shell') shell = tool } },
+    workingDirectory: { ensure(a, s) {
+      assert.equal(a, agent)
+      assert.equal(s, signal)
+      return home
+    } },
+  })
+  await writeFile(join(home, 'project.txt'), 'session-only')
+  const result = await shell.execute({ command: 'cat project.txt' }, { agent, signal })
+  assert.equal(result.backend, 'termux')
+  assert.equal(result.stdout, 'session-only')
+  assert.equal((await shell.execute({ command: 'exit 1' }, { agent, signal })).ok, false)
+  assert.equal(requests.length, 0)
+})
+test('Root is opt-in, bound to a live host and expires without blocking project work', async t => {
+  const dir = join(home, '.dsh-phone')
+  const file = join(dir, 'root-window')
+  const bin = join(home, 'su')
+  await mkdir(dir, { recursive: true })
+  await writeFile(bin, '#!/bin/sh\nprintf mock-su\n', { mode: 0o700 })
+  t.after(async () => {
+    process.env.DSH_ANDROID_BACKEND = 'shizuku'
+    await rm(bin)
+    await rm(file, { force: true })
+  })
+  const system = () => call('shell', { root: true, command: 'id -u' })
+  process.env.DSH_ANDROID_BACKEND = 'root'
+  assert.match((await system()).stderr, /已关闭/)
+  assert.equal((await call('shell', { command: 'printf user' })).stdout, 'user')
+  const pid = process.pid, since = uptime()
+  for (const value of [null, {}, {pid:pid+1,since}, {pid,since:since-1801}, {pid,since:since+100}]) {
+    await writeFile(file, JSON.stringify(value))
+    assert.equal((await system()).ok, false)
+  }
+  await writeFile(file, JSON.stringify({ pid, since }))
+  assert.equal((await system()).stdout, 'mock-su')
+  await rm(file)
+  assert.equal((await system()).ok, false)
+  delete process.env.DSH_ANDROID_BACKEND
+  await rm(tokenFile)
+  assert.equal((await system()).ok, false)
+  assert.equal(requests.length, 0)
+})
 test('the actual DSH SDK rejects nonnumeric input coordinates', { skip: !realSdk }, async () => {
   await assert.rejects(call('tap', { x: '7; id', y: 10 }), /invalid arguments/)
   assert.equal(requests.length, 0)
@@ -97,13 +155,14 @@ test('Cordis and the DSH 0.3 native registry dispatch through the execution pipe
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   ctx.provide('systemPrompt', { tools() {} })
+  ctx.provide('workingDirectory', { ensure: async () => home })
   await ctx.plugin(Tools).await()
   ctx.tools.setRoot(new NativeToolRegistry())
   await ctx.plugin(plugin).await()
   assert.equal(ctx.tools.getAll().length, 28)
   reply = () => success('uid=2000(shell)')
   const batch = await ctx.tools.execute({
-    calls: [{ type: 'tool_call', id: 'probe', name: 'android_shell', arguments: '{"command":"id"}' }],
+    calls: [{ type: 'tool_call', id: 'probe', name: 'android_shell', arguments: '{"command":"id","root":true}' }],
     signal: new AbortController().signal,
   })
   const result = batch.results[0].result
@@ -115,17 +174,20 @@ test('Cordis and the DSH 0.3 native registry dispatch through the execution pipe
 
 test('ASCII remains compatible with the original bridge and token rotation is immediate', async () => {
   reply = () => success('uid=2000(shell)')
-  assert.equal((await call('shell', { command: 'id' })).ok, true)
+  const started = Date.now()
+  assert.equal((await call('shell', { root: true, command: 'id' })).ok, true)
   assert.equal(requests[0].method, 'POST')
   assert.equal(requests[0].headers['x-dsh-cmd'], 'id')
   assert.equal(requests[0].headers['x-dsh-token'], 'test-token')
+  const startBy = Number(requests[0].headers['x-dsh-start-by-ms'])
+  assert.ok(startBy >= started + 5000 && startBy <= Date.now() + 5000)
   await writeFile(tokenFile, 'restarted')
-  await call('shell', { command: 'id' })
+  await call('shell', { root: true, command: 'id' })
   assert.equal(requests[1].headers['x-dsh-token'], 'restarted')
 })
 test('UTF-8, multiline and long commands reach the bridge unmodified as request bodies', async () => {
   for (const command of ['echo 中文🐳', 'echo 1\necho 2', 'echo ' + 'x'.repeat(10000)]) {
-    const result = await call('shell', { command, timeoutMs: 2510 })
+    const result = await call('shell', { root: true, command, timeoutMs: 2510 })
     assert.equal(result.ok, true, result.stderr)
     assert.equal(requests.at(-1).body, command)
     assert.equal(requests.at(-1).headers['x-dsh-cmd'], undefined)
@@ -134,20 +196,20 @@ test('UTF-8, multiline and long commands reach the bridge unmodified as request 
 })
 test('bad credentials, HTTP errors and malformed responses never report success', async () => {
   reply = (_, res) => { res.statusCode = 401; return success() }
-  const denied = await call('shell', { command: 'id' })
+  const denied = await call('shell', { root: true, command: 'id' })
   assert.equal(denied.ok, false)
   assert.match(denied.stderr, /401/)
   reply = () => 'not-json'
-  assert.match((await call('shell', { command: 'id' })).stderr, /JSON/)
+  assert.match((await call('shell', { root: true, command: 'id' })).stderr, /JSON/)
   reply = () => ({ ...success(), ok: false })
-  assert.equal((await call('shell', { command: 'id' })).ok, false)
+  assert.equal((await call('shell', { root: true, command: 'id' })).ok, false)
   await rm(tokenFile)
-  assert.match((await call('shell', { command: 'id' })).stderr, /桥接令牌/)
+  assert.match((await call('shell', { root: true, command: 'id' })).stderr, /桥接令牌/)
   assert.equal(requests.length, 3)
 })
 test('a cancelled command does not reach Shizuku', async () => {
   const signal = AbortSignal.abort()
-  assert.equal((await call('shell', { command: 'id' }, signal)).ok, false)
+  assert.equal((await call('shell', { root: true, command: 'id' }, signal)).ok, false)
   assert.equal(requests.length, 0)
 })
 test('capture transfers a complete PNG back to a private Termux file', async () => {
@@ -261,10 +323,10 @@ test('Xiaomi INJECT_EVENTS denials remain visible even when input exits zero', a
   assert.match(tap.error, /安全设置/)
 })
 test('rejects unsupported command bodies before starting a connection', async () => {
-  const tooLong = await call('shell', { command: '汉'.repeat(22000) })
+  const tooLong = await call('shell', { root: true, command: '汉'.repeat(22000) })
   assert.equal(tooLong.ok, false)
   assert.match(tooLong.stderr, /64 KiB/)
-  assert.equal((await call('shell', { command: 'id\0' })).ok, false)
+  assert.equal((await call('shell', { root: true, command: 'id\0' })).ok, false)
   assert.equal(requests.length, 0)
 })
 

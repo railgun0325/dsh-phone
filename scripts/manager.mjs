@@ -3,7 +3,7 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync,
   renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, uptime } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -17,6 +17,7 @@ const previous = join(base, 'previous')
 const data = join(base, 'data')
 const webLog = join(base, 'web.log')
 const keyFile = join(homedir(), '.dsh-api-key')
+const rootWindow = join(base, 'root-window')
 const registry = 'https://registry.npmjs.org'
 const versionAt = dir => latestVersion(JSON.parse(readFileSync(join(dir, 'node_modules/@deepseek-ai/dsh/package.json'))).version)
 const read = path => existsSync(path) ? readFileSync(path, 'utf8').trim() : ''
@@ -165,6 +166,8 @@ async function ready(child, log, port, documents, checkPhone = false) {
 }
 
 async function start(release, key) {
+  // No carry-over across restarts, upgrades, backend changes or PID reuse.
+  rmSync(rootWindow, {force:true})
   const port = webPort(release)
   const child = launch(release, data, port, webLog, key)
   try {
@@ -242,9 +245,48 @@ async function idlePid(dir) {
   return pid
 }
 
+// Called through phone.sh as the Termux UID, which may have different
+// superuser policy from the APK. Probe only on explicit operator request.
+function rootControl(action, mode, old) {
+  if (mode !== 'root' || !old || read(join(old, 'mode')) !== 'root') {
+    throw Error('请先用 Root 版完成部署')
+  }
+  if (action === 'root-close') {
+    rmSync(rootWindow, {force:true})
+    return '已停止插件发起新的 su 命令。已启动的命令可能仍在运行。'
+  }
+  const pid = managedPid(old)
+  if (!pid) throw Error('请先打开 DSH，确认本机服务已启动')
+  if (action === 'root-status') {
+    try {
+      const state = JSON.parse(read(rootWindow))
+      const elapsed = uptime() - state.since
+      if (state.pid === pid && Number.isFinite(state.since) && elapsed >= 0 && elapsed < 1800) {
+        return '插件 Root 通道剩余约 ' + Math.ceil((1800 - elapsed) / 60) + ' 分钟'
+      }
+    } catch { /* missing or invalid state means closed */ }
+    return '插件 Root 通道已关闭，普通工作区和 Termux 命令仍可用'
+  }
+  rmSync(rootWindow, {force:true})
+  let uid
+  try {
+    uid = execFileSync('su', ['-c', 'id -u'], {
+      timeout:15000, encoding:'utf8', stdio:['ignore','pipe','ignore']
+    }).trim()
+  } catch { /* translate permission denials and missing binaries below */ }
+  if (uid !== '0') throw Error('DSH Phone 已取得 Root，但 Termux 还不能使用 su。请核对超级用户管理器中的 Termux 授权。')
+  if (managedPid(old) !== pid) throw Error('DSH 服务已变化，请重新检测')
+  savePrivate(rootWindow, JSON.stringify({pid, since:uptime()}))
+  return 'Termux 调用 su 检测通过（UID 0）。已为当前服务开启 30 分钟。'
+}
+
 export async function main(action, mode, release) {
   process.umask(0o077)
   const old = target(current)
+  if (['root-open','root-status','root-close'].includes(action)) {
+    console.log(rootControl(action, mode, old))
+    return
+  }
   const installed = old && versionAt(old)
   const oldKey = read(keyFile)
   if (mode === 'shizuku' && old && ['resume','restart','rollback','check'].includes(action) &&

@@ -173,6 +173,13 @@ public final class BridgeHttp {
             return;
         }
         ShizukuExec.Result result;
+        // Older clients do not set this header. Check as late as possible,
+        // after body reads and binder checks which can themselves be delayed.
+        String startBy = headers.get("x-dsh-start-by-ms");
+        if (startBy != null && Long.parseLong(startBy) <= System.currentTimeMillis()) {
+            error(out, 408, "请求已过期，未执行。请回到 DSH Phone 并重新核实当前页面。");
+            return;
+        }
         try {
             result = ShizukuExec.exec(cmd, body, timeout);
         } catch (Exception e) {

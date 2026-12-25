@@ -31,6 +31,7 @@ After setup, a cold launch opens the composer. Back dismisses the active keyboar
 ## Updates and data
 
 - Starting in 0.4.1, enable voice input in Plugins and tap the microphone in the composer. Grant microphone access to the installed DSH Phone app. With DeepSeek selected, stopping the recording sends audio for online transcription. Tap × to cancel. Review the draft before sending it.
+- Starting in 0.4.2, Phone mode supports workspace search and editing. General shell commands run as Termux by default. In the Root build, the plugin's system channel requires a manual 30-minute session in Phone management. The superuser manager controls actual Termux permissions. [Test coverage and limits](docs/ANDROID-GATES.md#手机能做多少电脑上的工作)
 - The [plugin guide](docs/INSTALL.md#语音输入和插件) covers the market, memory and context statistics. Android and desktop use separate profiles. Install trusted plugins only. Desktop binaries and OS integrations may be unavailable in Termux.
 - Upgrades from 0.3.x reuse the existing core and attempt to sync phone tools on launch. From 0.2.x, run setup once. The old profile in `~/.dsh` stays in place. Sessions are not imported automatically.
 - The managed profile lives in `~/.dsh-phone/data`. All current builds use the same Termux installation and key. Choose one to manage the service. Do not clear Termux data to fix a signature conflict.

@@ -1,8 +1,12 @@
 package com.dsh.phone;
 
+import android.app.AlertDialog;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import com.dsh.phone.common.Assets;
 import com.dsh.phone.common.PhoneActivity;
 import com.dsh.phone.common.ShRoot;
+import com.dsh.phone.common.Ui;
 import java.io.File;
 
 /** Root is used for package installation and the explicit su tool backend.
@@ -11,6 +15,29 @@ public class MainActivity extends PhoneActivity {
     private String uid;
     @Override protected String modeLabel() { return "Root 版"; }
     @Override protected String backend() { return "root"; }
+
+    @Override protected void addServiceButtons(LinearLayout body) {
+        LinearLayout controls = card(body);
+        controls.addView(Ui.text(this, "Root 系统工具", 16, true));
+        controls.addView(hint("启动时默认关闭。开启后，当前 DSH 服务的所有会话都能调用插件的 Root 通道。重启服务后需重新开启。"), lp(8));
+        Button open = Ui.button(this, "检测并开启 30 分钟", false);
+        open.setOnClickListener(v -> new AlertDialog.Builder(this)
+            .setTitle("允许插件使用 Root？")
+            .setMessage("将以 Termux 身份运行 su 检查 UID。授权后，系统工具可操作其他应用并修改系统设置。请只运行可信任务。\n\n这里的停止按钮只阻止插件发起新的 su 命令。要彻底撤销 Termux 的权限，请使用超级用户管理器。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("检测并开启", (d, w) ->
+                runTask("检测 Root", false, () -> rootControl("root-open")))
+            .show());
+        controls.addView(open, lp(10));
+        LinearLayout row = Ui.row(this);
+        Button status = Ui.button(this, "查看状态", false);
+        status.setOnClickListener(v -> runTask("检查状态", false, () -> rootControl("root-status")));
+        row.addView(status, Ui.weight());
+        Button stop = Ui.button(this, "停止新调用", false);
+        stop.setOnClickListener(v -> runTask("关闭 Root 通道", false, () -> rootControl("root-close")));
+        row.addView(stop, Ui.weight());
+        controls.addView(row, lp(8));
+    }
 
     @Override protected void prepareChannel(boolean install) throws Exception {
         log("检查 Root 与 Termux…");

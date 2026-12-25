@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -64,8 +64,51 @@ const fixture = async t => {
     assert.equal(await realpath(previous),last)
     assert.equal(await readFile(key,'utf8'),'sk-savedKey')
   }
-  return {base,key,next,old,last,current,previous,run,saved}
+  return {home,base,key,next,old,last,current,previous,run,saved}
 }
+
+test('Root manager checks UID 0, binds the window to the live service and reports revocation', async t => {
+  const f = await fixture(t)
+  // Simulate only Android's procfs for a single live PID. No real su calls.
+  const proc = join(f.home, 'mock-proc.mjs')
+  await writeFile(proc, `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const path = '/proc/${process.pid}/cmdline'
+    const {readFileSync,existsSync} = fs
+    fs.existsSync = name => name === path || existsSync(name)
+    fs.readFileSync = (name,...args) => name === path ?
+      ['node','web','--patch',${JSON.stringify(join(f.old,'cordis.patch.yml'))}].join('\\0') : readFileSync(name,...args)
+    syncBuiltinESMExports()
+  `)
+  await writeFile(join(f.home, 'su'), '#!/bin/sh\n[ "$1" = -c ] && [ "$2" = "id -u" ] || exit 1\necho "$TEST_UID"\n', {mode:0o700})
+  await writeFile(join(f.base,'pid'), String(process.pid))
+  const grant = join(f.base,'root-window')
+  const vars = {NODE_OPTIONS:'--import=' + proc, TEST_UID:'0'}
+  assert.match(f.run('root-open',{...vars,TEST_UID:'2000'}).stderr,/Termux/)
+  assert.ok(!existsSync(grant))
+  const open = f.run('root-open',vars)
+  assert.equal(open.status,0,open.stderr)
+  assert.equal((await stat(grant)).mode & 0o777,0o600)
+  assert.equal(JSON.parse(await readFile(grant)).pid,process.pid)
+  assert.match(f.run('root-status',vars).stdout,/剩余/)
+  assert.equal(f.run('root-close',vars).status,0)
+  assert.match(f.run('root-status',vars).stdout,/已关闭/)
+  await f.saved()
+})
+
+test('a grant cannot be opened for a dead service or a Shizuku release, and can be stopped offline', async t => {
+  const f = await fixture(t)
+  const grant = join(f.base, 'root-window')
+  await writeFile(grant, '{}')
+  assert.equal(f.run('root-close').status, 0)
+  assert.ok(!existsSync(grant))
+  assert.match(f.run('root-open').stderr, /服务已启动/)
+  await writeFile(join(f.old, 'mode'), 'shizuku')
+  assert.match(f.run('root-open').stderr, /Root 版/)
+  assert.ok(!existsSync(grant))
+  await f.saved()
+})
 
 test('malformed registry result leaves current, previous and the API key untouched', async t => {
   const f = await fixture(t)

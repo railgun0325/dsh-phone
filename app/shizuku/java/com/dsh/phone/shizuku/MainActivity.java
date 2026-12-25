@@ -48,6 +48,23 @@ public class MainActivity extends PhoneActivity {
             links.addView(open, Ui.weight());
         }
         body.addView(links, lp(8));
+        LinearLayout background = card(body);
+        background.addView(Ui.text(this, "切换应用后没有响应？", 16, true));
+        background.addView(hint("系统可能暂停了后台进程。先返回 DSH 核对操作结果。若反复出现，请分别检查两个应用的省电设置。允许后台运行会增加耗电。"), lp(6));
+        LinearLayout settings = Ui.row(this);
+        for (String pkg : new String[]{getPackageName(), "com.termux"}) {
+            Button details = Ui.button(this, pkg.equals(getPackageName()) ? "DSH 应用信息" : "Termux 应用信息", false);
+            details.setOnClickListener(v -> {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + pkg)));
+                } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                    setStatus("请从系统设置的「应用管理」打开对应应用信息");
+                }
+            });
+            settings.addView(details, Ui.weight());
+        }
+        background.addView(settings, lp(8));
     }
 
     private boolean installed(String name) {

@@ -82,6 +82,10 @@ test('Shizuku HTTP bridge', { timeout: 45000 }, async t => {
     return { status: res.status, ...await res.json() }
   }
   assert.equal((await exec('x', { 'x-dsh-token': 'wrong' })).status, 401)
+  assert.equal((await exec('x', { 'x-dsh-start-by-ms': 'broken' })).status, 400)
+  assert.equal((await exec('x', { 'x-dsh-start-by-ms': String(Date.now() - 100) })).status, 408)
+  assert.equal((await exec('', { 'x-dsh-cmd': 'x', 'x-dsh-start-by-ms': '0' })).status, 408)
+  assert.equal((await exec('fresh', { 'x-dsh-start-by-ms': String(Date.now() + 5000) })).stdout, 'fresh')
   const command = '  你好 "手机"\\\n\t第二行 '
   assert.equal((await exec(command)).stdout, command)
   assert.equal((await exec('输入\n', { 'x-dsh-cmd': 'cat' })).stdout, '输入\n')

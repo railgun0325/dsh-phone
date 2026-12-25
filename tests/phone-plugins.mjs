@@ -5,7 +5,20 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { inspectorWorker } from '../scripts/android-plugins.mjs'
+import { inspectorWorker, resolveSearch, rgPath } from '../scripts/android-plugins.mjs'
+import { existsSync } from 'node:fs'
+
+test('only the DSH search adapter resolves Termux rg, with a useful missing-package error', () => {
+  const parentURL = 'file:///node_modules/@deepseek-ai/dsh-util-ripgrep/lib/index.js?cache'
+  const next = () => 'upstream'
+  const resolve = (parentURL, spec = '@vscode/ripgrep') => resolveSearch(spec, { parentURL }, next)
+  assert.equal(resolve(parentURL.replace('file:', 'https:')), 'upstream')
+  assert.equal(resolve(parentURL.replace('dsh-util', 'other')), 'upstream')
+  assert.equal(resolve(parentURL, 'other'), 'upstream')
+  assert.equal(resolve(undefined), 'upstream')
+  if (existsSync(rgPath)) assert.ok(resolve(parentURL).shortCircuit)
+  else assert.throws(() => resolve(parentURL), /缺少 ripgrep/)
+})
 
 const entry = '@deepseek-ai/dsh-experimental-inspector/lib/index.js'
 const file = 'file:///node_modules/' + entry

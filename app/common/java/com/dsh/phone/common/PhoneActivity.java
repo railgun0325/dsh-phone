@@ -31,6 +31,13 @@ public abstract class PhoneActivity extends WizardActivity {
         prepareChannel(false);
         return runManager(BASE + "/current", "check", null, 60000).trim();
     }
+    protected String rootControl(String action) throws Exception {
+        if (!backend().equals("root") || !action.matches("root-(open|close|status)")) {
+            throw new Exception("当前版本不支持此操作");
+        }
+        prepareChannel(false);
+        return runManager(BASE + "/current", action, null, 30000).trim();
+    }
     @Override protected void resumeDsh() throws Exception {
         prepareChannel(false);
         capture(runManager(BASE + "/current", "resume", null, 150000));

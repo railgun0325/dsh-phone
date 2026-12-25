@@ -3,15 +3,15 @@
  * Shizuku bridge or su. Termux:API calls stay under the Termux app UID.
  * @module dsh-android-control
  */
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, uptime } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 export const name = 'android-control'
-export const inject = ['tools']
+export const inject = ['tools', 'workingDirectory']
 
 const execFileP = promisify(execFile)
 const MEDIA_DIR = join(homedir(), 'dsh-shots')
@@ -21,18 +21,14 @@ const BRIDGE_URL = process.env.DSH_PHONE_BRIDGE_PORT === '36528'
 const renderJson = (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }]
 const failed = (backend, stderr) => ({ ok: false, code: -1, stdout: '', stderr, backend })
 
-let suBin
-function resolveSu() {
-  if (suBin !== undefined) return suBin
-  for (const candidate of ['/system/bin/su', '/system/xbin/su', '/sbin/su', 'su']) {
-    try {
-      const uid = execFileSync(candidate, ['-c', 'id -u'], {
-        encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'],
-      })
-      if (uid.trim() === '0') return (suBin = candidate)
-    } catch { /* try next */ }
-  }
-  return (suBin = null)
+// This is an operator pause for this plugin, not a sandbox for other code
+// sharing Termux's UID. The superuser manager remains the authority for su.
+async function rootEnabled() {
+  try {
+    const { pid, since } = JSON.parse(await readFile(join(homedir(), '.dsh-phone/root-window'), 'utf8'))
+    const elapsed = uptime() - since
+    return pid === process.pid && Number.isFinite(since) && elapsed >= 0 && elapsed < 1800
+  } catch { return false }
 }
 
 async function runViaBridge(command, token, timeoutMs, signal) {
@@ -51,6 +47,9 @@ async function runViaBridge(command, token, timeoutMs, signal) {
       headers: {
         'x-dsh-token': token,
         'x-dsh-timeout-ms': String(timeoutMs),
+        // A frozen service can accept an old queued tap after the UI changes.
+        // Bound the wait to start, independently of how long the command runs.
+        'x-dsh-start-by-ms': String(Date.now() + Math.min(5000, timeoutMs)),
         ...(headerSafe ? { 'x-dsh-cmd': command } : { 'content-type': 'text/plain; charset=utf-8' }),
       },
       body: headerSafe ? undefined : command,
@@ -76,7 +75,7 @@ async function runViaBridge(command, token, timeoutMs, signal) {
     }
   } catch (err) {
     if (signal?.aborted) return fail('操作已取消。')
-    if (deadline.aborted) return fail('等待 Shizuku 超时，请检查 DSH Phone 前台服务。')
+    if (deadline.aborted) return fail('等待 Shizuku 超时，操作结果未知。请切回 DSH Phone，检查 Termux 与 DSH Phone 的后台限制，核对当前页面后再操作。')
     return fail('无法连接 Shizuku 桥，请打开 DSH Phone 并确认 Shizuku 正在运行且已授权。' +
       (err.cause?.code ? ' (' + err.cause.code + ')' : ''))
   }
@@ -85,7 +84,7 @@ async function runViaBridge(command, token, timeoutMs, signal) {
 /** root=true is the historical "system shell" flag. In the Shizuku
  * edition, a missing/rotated token must never silently trigger a su prompt.
  */
-async function run(cmd, { root = true, timeout = 120000, signal } = {}) {
+async function run(cmd, { root = true, timeout = 120000, signal, cwd } = {}) {
   let file = 'sh'
   let backend = 'termux'
   if (root) {
@@ -99,14 +98,19 @@ async function run(cmd, { root = true, timeout = 120000, signal } = {}) {
       } catch (err) {
         if (err.code !== 'ENOENT') return failed('shizuku', '无法读取桥接令牌')
       }
-      if (token !== undefined || setting === 'shizuku') return runViaBridge(cmd, token, timeout, signal)
+      return runViaBridge(cmd, token, timeout, signal)
     }
     backend = 'root'
-    file = resolveSu()
-    if (!file) return failed(backend, '未找到 su 或桥接令牌，请检查 DSH Phone 部署。')
+    if (!await rootEnabled()) return failed(backend, 'Root 工具已关闭或到期。请由本人在「手机管理」中限时开启，不要换用其他命令重试。')
+    file = 'su'
   }
   try {
-    const { stdout, stderr } = await execFileP(file, ['-c', cmd], { timeout, signal, maxBuffer: 16 * 1024 * 1024 })
+    // Do not pass the host's model credential to project scripts by default.
+    const env = { ...process.env }
+    delete env.DEEPSEEK_API_KEY
+    delete env.DSH_PHONE_BRIDGE_FILE
+    delete env.DSH_PHONE_BRIDGE_PORT
+    const { stdout, stderr } = await execFileP(file, ['-c', cmd], { cwd, env, timeout, signal, maxBuffer: 16 * 1024 * 1024 })
     return { ok: true, code: 0, stdout, stderr, backend }
   } catch (err) {
     const code = typeof err.code === 'number' ? err.code : -1
@@ -323,16 +327,22 @@ export function apply(ctx) {
       + 'on unrooted devices it goes through the DSH Phone Shizuku bridge (adb-shell level). '
       + 'This is the general escape hatch for anything the dedicated android_* tools do not cover: '
       + 'file ops, settings, pm/am/dumpsys calls, appops, service control, etc. '
-      + 'Returns exit code, stdout and stderr. Defaults to root=true; use root=false for plain termux commands.',
+      + 'Returns exit code, stdout and stderr. Explicit root=true is required for the system channel. '
+      + 'For Node, Git and project commands use root=false, which starts in the session workspace as the Termux app UID without an additional sandbox.',
     parameters: {
       command: { type: 'string', required: true, description: 'The shell command to execute.' },
-      root: { type: 'boolean', description: 'System channel (Shizuku or su), default true. Set false for Termux.' },
+      root: { type: 'boolean', description: 'Default false (Termux). Set true only for an authorized system command (Shizuku or su).' },
       timeoutMs: { type: 'integer', description: 'Timeout in milliseconds (default 120000, max 300000).' },
     },
     output: { schema: { type: 'json' }, render: renderJson },
     async execute(args, exec) {
       const timeout = clampInt(args.timeoutMs, 1000, 300000, 120000)
-      const res = await run(args.command, { root: args.root !== false, timeout, signal: exec.signal })
+      // Resolve the current session directory without changing the process-wide
+      // cwd or passing a user workspace to su. Older SDK calls may lack an agent.
+      const root = args.root === true
+      const cwd = !root && exec.agent
+        ? await ctx.workingDirectory.ensure(exec.agent, exec.signal) : undefined
+      const res = await run(args.command, { root, timeout, signal: exec.signal, cwd })
       return { ok: res.ok, backend: res.backend, code: res.code, stdout: res.stdout.slice(-20000), stderr: res.stderr.slice(-4000), truncated: res.stdout.length > 20000 || res.stderr.length > 4000 }
     },
   }))

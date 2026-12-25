@@ -93,7 +93,7 @@ public final class Ui {
         return new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
     }
 
-    static TextView text(Context ctx, String value, float sp, boolean bold) {
+    public static TextView text(Context ctx, String value, float sp, boolean bold) {
         TextView t = new TextView(ctx);
         t.setText(value);
         t.setTextSize(sp);

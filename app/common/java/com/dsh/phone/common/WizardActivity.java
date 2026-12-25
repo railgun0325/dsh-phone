@@ -290,7 +290,7 @@ public abstract class WizardActivity extends Activity {
         return t;
     }
 
-    private LinearLayout card(LinearLayout body) {
+    protected LinearLayout card(LinearLayout body) {
         LinearLayout card = Ui.vbox(this, 16);
         card.setBackground(Ui.rounded(this, Ui.surface(this), 18));
         body.addView(card, lp(16));
@@ -394,9 +394,9 @@ public abstract class WizardActivity extends Activity {
         });
     }
 
-    private interface Task { String run() throws Exception; }
+    protected interface Task { String run() throws Exception; }
 
-    private void runTask(String label, boolean enterShell, Task task) {
+    protected void runTask(String label, boolean enterShell, Task task) {
         if (deploying) return;
         setBusy(true);
         logBuf.setLength(0);

@@ -17,7 +17,7 @@ DSH Phone 0.4 的安卓控制和移动布局插件。选择「手机模式」后
 
 | 工具 | 说明 |
 |---|---|
-| android_shell | 通过 Shizuku 或 su 执行系统命令，root=false 时使用 Termux |
+| android_shell | 0.4.2 起默认在会话目录用 Termux 执行，明确指定 root=true 时使用 Shizuku 或 su |
 | android_screenshot | 检查 PNG 完整性并保存至 Termux 的 ~/dsh-shots/ |
 | android_tap / android_swipe | 按坐标点击 / 滑动 |
 | android_text / android_keyevent | 输入文本 / 按键事件（home/back/音量…） |
@@ -50,7 +50,9 @@ DSH Phone 0.4 的安卓控制和移动布局插件。选择「手机模式」后
 ## 通道与权限
 
 - 免 Root 版通过 Shizuku 执行系统操作。标准版桥接端口为 36527，预览版为 36528。桥仅监听 127.0.0.1，使用每个应用单独生成的令牌。令牌失效时回管理页重新部署。
-- 系统命令默认使用已选后端。指定 `android_shell` 的 `root=false` 时使用 Termux 本身。Termux:API 的命令同样使用 Termux 的身份。相机、录音、定位、通知需按系统要求单独授权。
+- `android_shell` 的默认值从 0.4.2 起变为 `root=false`。旧脚本若需要系统身份，需审查后显式指定 `root=true`。专用的截图、点击、按键等工具仍走系统通道。Termux:API 的相机、录音、定位和通知需要单独授权。
+- Root 版的插件只在「手机管理」开启的 30 分钟内发起 su 调用。停止不终止运行中的命令。此开关不能限制其他插件或同一 Termux 身份下的程序，撤权请使用超级用户管理器。
+- 工作区命令以 Termux 的应用身份运行，可访问该应用的数据。普通 shell 子进程不再自动继承宿主的 DeepSeek 密钥环境变量。对不可信项目应先审查代码和依赖。
 - 中文等非 ASCII 输入会覆盖剪贴板并发送粘贴键。粘贴能否生效取决于前台输入框，请核对实际结果。单次桥接命令上限 64 KiB，标准输出与错误合计上限 16 MiB。
 - 通知按钮可执行 Termux 命令。确认框是可调用的工具，无法强制其他工具在运行前询问。仅在可信环境使用具有系统操作权限的插件。
 - 客户端扩展复用 DSH 移动布局，调整输入区和横屏滚动，处理返回键关闭弹层或面板。网页没有直接调用原生 shell 的 JavaScript 接口。
