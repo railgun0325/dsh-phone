@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, rmSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
@@ -16,6 +17,18 @@ export function latestVersion(value) {
   const version = value.trim()
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw Error('无效的 DSH 版本号')
   return version
+}
+
+// Older Termux deployments explicitly selected npmmirror. Never take a
+// registry from a workspace, accept arbitrary hosts or print npm credentials.
+export function phoneRegistry(home = homedir()) {
+  const official = 'https://registry.npmjs.org'
+  let config
+  try { config = readFileSync(join(home, '.npmrc'), 'utf8') }
+  catch { return official }
+  const entries = config.split(/\r?\n/).filter(line => /^\s*registry\s*=/i.test(line))
+  return entries.length === 1 && /^\s*registry\s*=\s*https:\/\/registry\.npmmirror\.com\/?\s*$/i.test(entries[0])
+    ? 'https://registry.npmmirror.com' : official
 }
 
 export function readLogin(text, port) {
@@ -109,6 +122,7 @@ async function phonePublish(source, target) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, arg, port] = process.argv.slice(2)
   if (command === 'prepare') await prepare(resolve(arg))
+  else if (command === 'registry') console.log(phoneRegistry())
   else if (command === 'version') console.log(latestVersion(arg))
   else if (command === 'login') {
     const token = readLogin(readFileSync(arg, 'utf8'), port)

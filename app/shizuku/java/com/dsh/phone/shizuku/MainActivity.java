@@ -4,10 +4,12 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.AtomicFile;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import com.dsh.phone.common.Ui;
 
 import com.dsh.phone.common.Assets;
@@ -30,6 +32,7 @@ public class MainActivity extends PhoneActivity {
     private static final String RUN_COMMAND = "com.termux.permission.RUN_COMMAND";
     private boolean useIntent;
     private volatile CountDownLatch permission;
+    private TextView batteryState;
 
     @Override protected String modeLabel() { return "Shizuku 版 · 免 Root"; }
     @Override protected int bridgePort() { return BridgeService.port(this); }
@@ -50,7 +53,19 @@ public class MainActivity extends PhoneActivity {
         body.addView(links, lp(8));
         LinearLayout background = card(body);
         background.addView(Ui.text(this, "切换应用后没有响应？", 16, true));
-        background.addView(hint("系统可能暂停了后台进程。先返回 DSH 核对操作结果。若反复出现，请分别检查两个应用的省电设置。允许后台运行会增加耗电。"), lp(6));
+        background.addView(hint("先返回 DSH 核对操作结果，避免重复操作。若经常中断，请检查当前版本和 Termux 的省电设置。允许后台运行会增加耗电。"), lp(6));
+        batteryState = hint("");
+        background.addView(batteryState, lp(8));
+        refreshBatteryState();
+        Button battery = Ui.button(this, "查看系统电池优化", false);
+        battery.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                setStatus("请在系统设置里搜索「电池优化」，或分别打开下方的应用信息");
+            }
+        });
+        background.addView(battery, lp(8));
         LinearLayout settings = Ui.row(this);
         for (String pkg : new String[]{getPackageName(), "com.termux"}) {
             Button details = Ui.button(this, pkg.equals(getPackageName()) ? "DSH 应用信息" : "Termux 应用信息", false);
@@ -65,6 +80,30 @@ public class MainActivity extends PhoneActivity {
             settings.addView(details, Ui.weight());
         }
         background.addView(settings, lp(8));
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshBatteryState();
+    }
+
+    private void refreshBatteryState() {
+        if (batteryState == null) return;
+        PowerManager power = getSystemService(PowerManager.class);
+        try {
+            if (power != null) {
+                String label = getPackageName().endsWith(".preview") ? "DSH Phone 预览版" : "DSH Phone";
+                String termux = installed("com.termux") ? batteryMode(power, "com.termux") : "未安装";
+                batteryState.setText("Android 电池优化\n" + label + " · " + batteryMode(power, getPackageName())
+                    + "\nTermux · " + termux);
+                return;
+            }
+        } catch (SecurityException ignored) { /* OEMs may restrict the query. */ }
+        batteryState.setText("请在系统设置中查看电池优化状态");
+    }
+
+    private static String batteryMode(PowerManager power, String pkg) {
+        return power.isIgnoringBatteryOptimizations(pkg) ? "已豁免" : "未豁免";
     }
 
     private boolean installed(String name) {

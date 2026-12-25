@@ -14,7 +14,9 @@ if [[ ! -s "$entry" ]]; then
     if [[ ! -s "$entry" ]]; then
       stage=$(mktemp -d "$tools/.pnpm.XXXXXXXX")
       trap 'rm -rf -- "$stage"' EXIT
-      npm install --prefix "$stage" --registry=https://registry.npmjs.org/ --ignore-scripts \
+      runtime="$(dirname "$(readlink -f "$0")")/android-runtime.mjs"
+      registry=$(node "$runtime" registry)
+      npm install --prefix "$stage" --registry="$registry" --strict-ssl=true --ignore-scripts \
         --no-audit --no-fund --save-exact --fetch-retries=1 --fetch-timeout=30000 \
         "pnpm@$version" </dev/null >&2
       [[ $(node "$stage/node_modules/pnpm/bin/pnpm.cjs" --version) == "$version" ]]

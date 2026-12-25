@@ -78,6 +78,28 @@ public class MainActivity extends PhoneActivity {
         return ShRoot.execAs(uid, "test -x " + PREFIX + "/bin/bash", 8000).code == 0;
     }
 
+    @Override protected void afterMaintenance(String action) {
+        // su <uid> can create app_data_file:s0 without the app's categories.
+        // Let Android restore the package labels, including on a partial
+        // dependency install. Keep normal reconnects off the recursive path.
+        if (action.equals("check") || action.equals("root-status") || action.equals("root-close")) return;
+        boolean packages = action.equals("deploy") || action.equals("update");
+        boolean release = packages || action.equals("sync") || action.equals("rollback");
+        String base = HOME + "/.dsh-phone";
+        String restore;
+        if (release) {
+            restore = "/system/bin/restorecon -DR " + base + (packages ? " " + PREFIX : "") +
+                " && for f in " + HOME + "/.termux/boot/boot-dsh.sh " + HOME + "/.dsh-api-key; do " +
+                "if [ -f \"$f\" ]; then /system/bin/restorecon -D \"$f\" || exit 1; fi; done";
+        } else {
+            String files = action.equals("root-open") ? base + "/root-window" : base + "/pid " + base + "/web.log";
+            restore = "for f in " + files + "; do if [ -f \"$f\" ]; then /system/bin/restorecon -D \"$f\" || exit 1; fi; done";
+        }
+        if (ShRoot.exec(restore, release ? 120000 : 10000).code != 0) {
+            log("系统未能恢复 Termux 文件安全标签，请检查 Termux 能否单独启动。");
+        }
+    }
+
     @Override protected String execute(String script, byte[] input, int timeout) throws Exception {
         ShRoot.Result r = ShRoot.execAs(uid, PREFIX + "/bin/bash -c " + quote(shell(script)), input, timeout);
         if (r.code != 0) throw new Exception(safeError(r.out));

@@ -1,6 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { adapt, readLogin, latestVersion } from '../scripts/android-runtime.mjs'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { adapt, readLogin, latestVersion, phoneRegistry } from '../scripts/android-runtime.mjs'
+
+test('Termux accepts only an explicit HTTPS mirror selection in the user config', t => {
+  const home = mkdtempSync(join(tmpdir(), 'phone-registry-'))
+  t.after(() => rmSync(home, { recursive:true, force:true }))
+  const official = 'https://registry.npmjs.org'
+  const mirror = 'https://registry.npmmirror.com'
+  const set = value => writeFileSync(join(home, '.npmrc'), value)
+  assert.equal(phoneRegistry(home), official)
+  set('registry = ' + mirror + '/\r\nfund=false')
+  assert.equal(phoneRegistry(home), mirror)
+  for (const value of ['http://registry.npmmirror.com', mirror + '.invalid/', mirror + '@invalid/',
+    mirror + '/other', mirror + '\nregistry=' + official, 'https://another.example']) {
+    set('registry=' + value)
+    assert.equal(phoneRegistry(home), official)
+  }
+})
 
 test('upstream changed a publication site: stop the installation', () => {
   assert.throws(() => adapt('none', 'x', 'y', 'store'), /store/)

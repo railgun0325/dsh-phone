@@ -1,6 +1,6 @@
 {
   "name": "dsh-android-control",
-  "version": "0.4.2",
+  "version": "0.4.4",
   "description": "Android device tools over Shizuku, su and Termux:API, with a mobile layout for DSH Web",
   "type": "module",
   "main": "index.js",

@@ -103,6 +103,7 @@ async function run(cmd, { root = true, timeout = 120000, signal, cwd } = {}) {
     backend = 'root'
     if (!await rootEnabled()) return failed(backend, 'Root 工具已关闭或到期。请由本人在「手机管理」中限时开启，不要换用其他命令重试。')
     file = 'su'
+    cmd = rootCommand(cmd)
   }
   try {
     // Do not pass the host's model credential to project scripts by default.
@@ -121,6 +122,16 @@ async function run(cmd, { root = true, timeout = 120000, signal, cwd } = {}) {
 
 function shq(value) {
   return "'" + String(value).split("'").join("'\\''") + "'"
+}
+
+// Node supplies socket pairs to child processes. Android's cmd can fail
+// when it passes those descriptors to Binder (am, wm, pm, settings).
+// Give the command plain pipes and /dev/null stdin. FD 3 carries stdout
+// around the stderr relay. pipefail preserves the command's exit status.
+// Never retry a command on this error: it may already have taken effect.
+export function rootCommand(command) {
+  return 'set -o pipefail || exit 1; { /system/bin/sh -c ' + shq(command) +
+    ' </dev/null 2>&1 1>&3 3>&- | /system/bin/cat >&2; } 3>&1 | /system/bin/cat'
 }
 
 async function runInput(command, options) {

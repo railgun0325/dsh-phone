@@ -7,7 +7,7 @@ import { homedir, uptime } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { latestVersion, prepare, readLogin } from './android-runtime.mjs'
+import { latestVersion, phoneRegistry, prepare, readLogin } from './android-runtime.mjs'
 import { verifyHost } from './host-api.mjs'
 
 export const initialVersion = '0.3.0-rc.4'
@@ -18,7 +18,6 @@ const data = join(base, 'data')
 const webLog = join(base, 'web.log')
 const keyFile = join(homedir(), '.dsh-api-key')
 const rootWindow = join(base, 'root-window')
-const registry = 'https://registry.npmjs.org'
 const versionAt = dir => latestVersion(JSON.parse(readFileSync(join(dir, 'node_modules/@deepseek-ai/dsh/package.json'))).version)
 const read = path => existsSync(path) ? readFileSync(path, 'utf8').trim() : ''
 // The older 0.2 launcher may still be serving its profile on 3080.
@@ -43,7 +42,7 @@ function savePrivate(path, content) {
 
 function npm(args, cwd, timeout) {
   try {
-    return execFileSync('npm', [...args, '--registry=' + registry, '--fetch-retries=2',
+    return execFileSync('npm', [...args, '--registry=' + phoneRegistry(), '--strict-ssl=true', '--fetch-retries=2',
       '--fetch-timeout=35000', '--fetch-retry-mintimeout=2000'], {
       cwd, timeout, encoding:'utf8', stdio:['ignore','pipe','pipe'],
       env:{...process.env, NODE_OPTIONS:'--dns-result-order=ipv4first'}

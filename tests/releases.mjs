@@ -67,6 +67,23 @@ const fixture = async t => {
   return {home,base,key,next,old,last,current,previous,run,saved}
 }
 
+test('check uses the Termux mirror with TLS enabled and leaves the current release intact', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.home,'.npmrc'), 'registry=https://registry.npmmirror.com/\n')
+  await writeFile(join(f.home,'npm'), `#!/bin/sh
+    [ "$1" = view ] || exit 3
+    printf '%s\\n' "$@" > "$HOME/flags"
+    echo "$LATEST"
+  `)
+  const result = f.run('check')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /0\.3\.0-rc\.5/)
+  const flags = (await readFile(join(f.home, 'flags'), 'utf8')).split('\n')
+  assert.ok(flags.includes('--registry=https://registry.npmmirror.com'))
+  assert.ok(flags.includes('--strict-ssl=true'))
+  await f.saved()
+})
+
 test('Root manager checks UID 0, binds the window to the live service and reports revocation', async t => {
   const f = await fixture(t)
   // Simulate only Android's procfs for a single live PID. No real su calls.

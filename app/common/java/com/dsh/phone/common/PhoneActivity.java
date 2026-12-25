@@ -19,6 +19,7 @@ public abstract class PhoneActivity extends WizardActivity {
     protected abstract String backend();
     protected abstract void prepareChannel(boolean install) throws Exception;
     protected abstract String execute(String script, byte[] input, int timeoutMs) throws Exception;
+    protected void afterMaintenance(String action) {}
     protected int bridgePort() { return 0; }
     protected String bridgeToken() throws Exception { return ""; }
 
@@ -103,7 +104,11 @@ public abstract class PhoneActivity extends WizardActivity {
         String command = "test -f " + dir + "/phone.sh || { echo '请先用本版重新部署'; exit 1; }; " +
             (input == null ? "" : "head -c " + input.length + " | ") +
             PREFIX + "/bin/bash " + dir + "/phone.sh " + action + " " + backend() + " " + bridgePort();
-        return execute(command, input, timeout);
+        try {
+            return execute(command, input, timeout);
+        } finally {
+            afterMaintenance(action);
+        }
     }
 
     protected static String safeError(String message) {

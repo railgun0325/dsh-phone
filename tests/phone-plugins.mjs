@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -53,6 +53,26 @@ test('the pinned DSH inspector still matches the Android worker fix', {
   const patched = inspectorWorker(pathToFileURL(path).href, source)
   assert.notEqual(patched, source)
   assert.equal(patched.replace('["--expose-internals"]', '[]'), source)
+})
+
+test('a fresh pnpm install resolves its runtime through a symlink and uses the configured mirror', async t => {
+  const wrapper = fileURLToPath(new URL('../scripts/pnpm', import.meta.url))
+  const home = await mkdtemp(join(tmpdir(), 'phone pnpm-'))
+  t.after(() => rm(home, { recursive:true, force:true }))
+  await symlink(wrapper, join(home, 'pnpm'))
+  await writeFile(join(home, '.npmrc'), 'registry=https://registry.npmmirror.com\n')
+  await writeFile(join(home, 'flock'), '#!/bin/sh\nexit 0\n', { mode:0o700 })
+  // Fail the simulated download before publishing anything to the shared cache.
+  await writeFile(join(home, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/flags"\nexit 42\n', { mode:0o700 })
+  const result = spawnSync('bash', [join(home, 'pnpm'), '--version'], {
+    encoding:'utf8', env:{ HOME:home, PATH:home + ':' + dirname(process.execPath) + ':/usr/bin:/bin' }
+  })
+  assert.equal(result.status, 42, result.stderr)
+  const flags = (await readFile(join(home, 'flags'), 'utf8')).split('\n')
+  assert.ok(flags.includes('--registry=https://registry.npmmirror.com'))
+  assert.ok(flags.includes('--strict-ssl=true'))
+  assert.ok(flags.includes('--ignore-scripts'))
+  assert.equal(existsSync(flags[flags.indexOf('--prefix') + 1]), false)
 })
 
 test('the Termux launcher uses the private cached pnpm and preserves arguments', async t => {

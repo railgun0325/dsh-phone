@@ -5,6 +5,7 @@
 import { after, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
@@ -140,6 +141,15 @@ test('Root is opt-in, bound to a live host and expires without blocking project 
   await rm(tokenFile)
   assert.equal((await system()).ok, false)
   assert.equal(requests.length, 0)
+})
+test('Root Binder transport preserves quotes, both streams and exit status without replay', async () => {
+  const command = "printf \"it's 100%% 你好\\n\"; printf 'line two\\n'\nprintf 'bad\\n' >&2; echo hit >>hits; exit 73"
+  const wrapped = plugin.rootCommand(command).replaceAll('/system/bin/', '/bin/')
+  const result = spawnSync('/bin/bash', ['-c', wrapped], { cwd:home, encoding:'utf8' })
+  assert.equal(result.status, 73)
+  assert.equal(result.stdout, "it's 100% 你好\nline two\n")
+  assert.equal(result.stderr, 'bad\n')
+  assert.equal(await readFile(join(home, 'hits'), 'utf8'), 'hit\n')
 })
 test('the actual DSH SDK rejects nonnumeric input coordinates', { skip: !realSdk }, async () => {
   await assert.rejects(call('tap', { x: '7; id', y: 10 }), /invalid arguments/)
